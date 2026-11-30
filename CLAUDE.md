@@ -125,9 +125,11 @@ auth-allow-default-passwords: true
 - `url-ext-web-server: http://localhost:4200` — CORS filter allows requests
   from the Angular dev server
 
-To run Python jobs (system only has `python3`, not `python`):
+To run Python and R jobs (system only has `python3`, not `python`, and the default `R` runtime is
+tools-bin's `/opt/chipster/tools/R-3.2.3/bin/R`, which the container doesn't have):
 ```yaml
 toolbox-runtime-command-python: python3
+toolbox-runtime-command-R: R
 ```
 
 **Job scheduling:** When running in the container, the scheduler cannot start new containers, so
