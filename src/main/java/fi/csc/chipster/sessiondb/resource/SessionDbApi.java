@@ -255,6 +255,9 @@ public class SessionDbApi {
      * object may be stale, and expectedState lets the caller check the state in
      * the db instead.
      * 
+     * An exception to updating the whole session, see updateSession() before
+     * copying this to other columns.
+     * 
      * @param session
      * @param state
      * @param expectedState    update only if the session has this state in the db,
@@ -291,6 +294,27 @@ public class SessionDbApi {
         return true;
     }
 
+    /**
+     * Write the whole session
+     * 
+     * This is the normal way to update a session: the object comes whole from one
+     * request, so its columns stay consistent with each other. The cost is that a
+     * stale object, loaded before another request committed, undoes that request's
+     * change.
+     * 
+     * setSessionState() and updateSessionAccessed() are exceptions that update
+     * only one column, because their callers write a Session that was loaded at
+     * the start of the request, and a lost update there was a real problem. Don't
+     * add more of these without considering what they can combine to: two requests
+     * that each update different columns can leave a combination that neither of
+     * them meant, e.g. a state that doesn't fit the values of the other columns,
+     * and a whole-object write of an object loaded before an update of one column
+     * puts the old value back. If this is needed more widely, optimistic locking
+     * (@Version, like in auth's User) would detect the conflicts instead.
+     * 
+     * @param session
+     * @param hibernateSession
+     */
     public void updateSession(Session session, org.hibernate.Session hibernateSession) {
         UUID sessionId = session.getSessionId();
         // persist
@@ -309,6 +333,9 @@ public class SessionDbApi {
      * e.g. the new name or the READY state of a renamed temporary session, with
      * the stale copy of this GET. setSessionState() has the same problem and the
      * same fix.
+     * 
+     * An exception to updating the whole session, see updateSession() before
+     * copying this to other columns.
      * 
      * @param sessionId
      * @param accessed
