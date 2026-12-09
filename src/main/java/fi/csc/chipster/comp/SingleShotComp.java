@@ -25,7 +25,6 @@ import fi.csc.chipster.rest.RestUtils;
 import fi.csc.chipster.rest.StaticCredentials;
 import fi.csc.chipster.rest.token.TokenRequestFilter;
 import fi.csc.chipster.scheduler.SchedulerClient;
-import fi.csc.chipster.scheduler.offer.JobCommand;
 import fi.csc.chipster.scheduler.resource.SchedulerResource;
 import fi.csc.chipster.servicelocator.ServiceLocatorClient;
 import fi.csc.chipster.sessiondb.RestException;
@@ -53,13 +52,6 @@ import fi.csc.chipster.toolbox.runtime.RuntimeRepository;
 public class SingleShotComp
         implements ResultCallback, SingleShotProcessProvider {
 
-    public static final String KEY_COMP_MAX_JOBS = "comp-max-jobs";
-    public static final String KEY_COMP_SCHEDULE_TIMEOUT = "comp-schedule-timeout";
-    public static final String KEY_COMP_SWEEP_WORK_DIR = "comp-sweep-work-dir";
-    public static final String KEY_COMP_TIMEOUT_CHECK_INTERVAL = "comp-timeout-check-interval";
-    public static final String KEY_COMP_STATUS_INTERVAL = "comp-status-interval";
-    public static final String KEY_COMP_MODULE_FILTER_NAME = "comp-module-filter-name";
-    public static final String KEY_COMP_MODULE_FILTER_MODE = "comp-module-filter-mode";
     public static final String KEY_COMP_RESOURCE_MONITORING_INTERVAL = "comp-resource-monitoring-interval";
     public static final String KEY_COMP_JOB_TIMEOUT = "comp-job-timeout";
     public static final String KEY_COMP_MAX_STORAGE = "comp-max-storage";
@@ -70,8 +62,6 @@ public class SingleShotComp
 
     public static final String DESCRIPTION_OUTPUT_NAME = "description";
     public static final String SOURCECODE_OUTPUT_NAME = "sourcecode";
-
-    public static final String KEY_COMP_OFFER_DELAY = "comp-offer-delay-running-slots";
 
     /**
      * Loggers.
@@ -271,8 +261,8 @@ public class SingleShotComp
         }
 
         try {
-            JobCommand jobCommand = ((RestJobMessage) jobMessage).getJobCommand();
-            Job dbJob = sessionDbClient.getJob(jobCommand.getSessionId(), jobCommand.getJobId());
+            UUID sessionId = jobMessage.getSessionId();
+            Job dbJob = sessionDbClient.getJob(sessionId, UUID.fromString(jobMessage.getJobId()));
 
             dbJob.setStartTime(result.getStartTime());
             dbJob.setEndTime(result.getEndTime());
@@ -328,7 +318,7 @@ public class SingleShotComp
                 dbJob.setStorageLimit(this.storageLimit);
             }
 
-            sessionDbClient.updateJob(jobCommand.getSessionId(), dbJob);
+            sessionDbClient.updateJob(sessionId, dbJob);
 
             logger.info("result message sent (" + result.getJobId() + " " + result.getState() + ")");
 
@@ -433,8 +423,7 @@ public class SingleShotComp
 
         // get factory from runtime and create the job instance
         CompJob compJob;
-        JobCommand jobCommand = new JobCommand(sessionId, jobId, null, null);
-        RestJobMessage jobMessage = new RestJobMessage(jobCommand, dbJob);
+        RestJobMessage jobMessage = new RestJobMessage(sessionId, dbJob);
 
         try {
             JobFactory jobFactory = RuntimeRepository.getJobFactory(runtime, config, this.workDir, toolId);

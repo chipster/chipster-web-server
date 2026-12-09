@@ -30,7 +30,6 @@ import fi.csc.chipster.rest.RestUtils;
 import fi.csc.chipster.rest.ServerComponent;
 import fi.csc.chipster.rest.StatusSource;
 import fi.csc.chipster.scheduler.bash.BashJobScheduler;
-import fi.csc.chipster.scheduler.offer.OfferJobScheduler;
 import fi.csc.chipster.scheduler.resource.SchedulerResource;
 import fi.csc.chipster.servicelocator.ServiceLocatorClient;
 import fi.csc.chipster.sessiondb.RestException;
@@ -50,7 +49,6 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
     private Logger logger = LogManager.getLogger();
 
-    private static final String CONF_BASH_ENABLED = "scheduler-bash-enabled";
     private static final String CONF_GET_JOBS_FROM_DB = "scheduler-get-jobs-from-db";
 
     public static final String CONF_WAIT_TIMEOUT = "scheduler-wait-timeout";
@@ -84,15 +82,12 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
     private HttpServer adminServer;
 
     private BashJobScheduler bashJobScheduler;
-    private OfferJobScheduler offerJobScheduler;
 
     private long heartbeatLostTimeout;
 
     private long waitTimeout;
 
     private boolean getJobsFromDb;
-
-    private boolean bashJobSchedulerEnabled;
 
     private HttpServer httpServer;
 
@@ -116,14 +111,14 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         this.maxNewSlotsPerUser = config.getInt(CONF_MAX_NEW_SLOTS_PER_USER);
         this.waitTimeout = config.getLong(CONF_WAIT_TIMEOUT);
         this.getJobsFromDb = config.getBoolean(CONF_GET_JOBS_FROM_DB);
-        this.bashJobSchedulerEnabled = config.getBoolean(CONF_BASH_ENABLED);
 
         logger.info("runnable jobs can wait " + waitRunnableTimeout + " seconds in queue");
         logger.info("check jobs every " + jobTimerInterval / 1000 + " second(s)");
         logger.info("remove job if heartbeat is lost for " + heartbeatLostTimeout + " seconds");
         logger.info("max scheduled and running slots: " + maxScheduledAndRunningSlotsPerUser);
         logger.info("max slots in queue per user: " + maxNewSlotsPerUser);
-        logger.info("job can be rescheduled after: " + waitTimeout + " seconds");
+        logger.info("a scheduled job is put back in the queue if it hasn't started in " + waitTimeout * 5
+                + " seconds");
 
         this.serviceLocator = new ServiceLocatorClient(config);
         this.authService = new AuthenticationClient(serviceLocator, username, password, Role.SERVER);
@@ -136,8 +131,6 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
         logger.info("start " + BashJobScheduler.class.getSimpleName());
         this.bashJobScheduler = new BashJobScheduler(this, this.sessionDbClient, this.serviceLocator, config);
-        // logger.info("start " + OfferJobScheduler.class.getSimpleName());
-        // this.offerJobScheduler = new OfferJobScheduler(config, authService, this);
 
         if (this.getJobsFromDb) {
             logger.info("getting unfinished jobs from the session-db");
@@ -150,8 +143,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         // report their heartbeat (when scheduler is restarted)
         long jobTimerStartDelay = Math.max(
                 this.jobTimerInterval,
-                Math.max(this.bashJobScheduler.getHeartbeatInterval(),
-                        this.offerJobScheduler != null ? this.offerJobScheduler.getHeartbeatInterval() : 0))
+                this.bashJobScheduler.getHeartbeatInterval())
                 + 1000;
 
         this.jobTimer = new Timer("job timer", true);
@@ -192,12 +184,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
         logger.info("starting the admin rest server");
 
-        AdminResource adminResource = null;
-        if (offerJobScheduler != null) {
-            adminResource = new AdminResource(config, this, offerJobScheduler.getPubSubServer());
-        } else {
-            adminResource = new AdminResource(config, this);
-        }
+        AdminResource adminResource = new AdminResource(config, this);
 
         this.adminServer = RestUtils.startAdminServer(
                 adminResource,
@@ -207,12 +194,13 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         logger.info("scheduler is up and running");
     }
 
+    /**
+     * The JobScheduler that runs the job. BashJobScheduler is the only one since
+     * the offer-based OfferJobScheduler and its RestCompServer were removed, so
+     * this doesn't look at the job any more.
+     */
     private JobScheduler getJobScheduler(SchedulerJob job) {
-        if (this.bashJobSchedulerEnabled) {
-            return bashJobScheduler;
-        } else {
-            return offerJobScheduler;
-        }
+        return bashJobScheduler;
     }
 
     /**
@@ -384,10 +372,6 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             sessionDbClient.close();
         } catch (IOException e) {
             logger.warn("failed to stop the session-db client", e);
-        }
-
-        if (this.offerJobScheduler != null) {
-            this.offerJobScheduler.close();
         }
 
         authService.close();
@@ -808,9 +792,6 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         status.put("runningSlotCount", SchedulerJobs.getSlots(jobs.getRunningJobs().values()));
         status.put("scheduledSlotCount", SchedulerJobs.getSlots(jobs.getScheduledJobs().values()));
 
-        if (this.offerJobScheduler != null) {
-            status.putAll(this.offerJobScheduler.getStatus());
-        }
         status.putAll(this.bashJobScheduler.getStatus());
 
         return status;

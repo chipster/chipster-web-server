@@ -35,8 +35,6 @@ url-int-session-db-events: ws://{{int-ip}}:8005
 url-ext-session-db-events: ws://{{ext-ip}}:8005
 url-int-scheduler: http://{{int-ip}}:8006
 url-ext-scheduler: http://{{ext-ip}}:8006
-# legacy OfferJobScheduler
-url-int-scheduler-events: ws://{{int-ip}}:8011
 url-int-file-broker: http://{{int-ip}}:8007
 url-ext-file-broker: http://{{ext-ip}}:8007
 url-int-toolbox: http://{{int-ip}}:8008
@@ -72,7 +70,6 @@ url-bind-service-locator: http://{{bind-ip}}:8003
 url-bind-session-db: http://{{bind-ip}}:8004
 url-bind-session-db-events: ws://{{bind-ip}}:8005
 url-bind-scheduler: http://{{bind-ip}}:8006
-url-bind-scheduler-events: ws://{{bind-ip}}:8011
 url-bind-file-broker: http://{{bind-ip}}:8007
 url-bind-toolbox: http://{{bind-ip}}:8008
 url-bind-session-worker: http://{{bind-ip}}:8009
@@ -112,7 +109,6 @@ url-int-override-session-db-events: ""
 url-ext-override-session-db-events: ""
 url-int-override-scheduler: ""
 url-ext-override-scheduler: ""
-url-int-override-scheduler-events: ""
 url-int-override-file-broker: ""
 url-ext-override-file-broker: ""
 url-int-override-toolbox: ""
@@ -287,29 +283,8 @@ auth-server-password-throttle-period: 60
 # throttle server password request for one username after this many tries
 auth-server-password-throttle-request-count: 100
 
-# comp
+# comp (SingleShotComp, which runs one job in a job pod)
 
-# max number of jobs run simultaneously
-comp-max-jobs: 5
-# time after which a scheduled job is removed if there is no response from the scheduler
-comp-schedule-timeout: 10
-# delay before sending the job offer message, multiplied by number of running and scheduled jobs, milliseconds
-comp-offer-delay-running-slots: 100
-# fixed delay before sending the job offer message for specific job size, milliseconds
-# append a dash and slot count to configure a delay for different job sizes
-comp-offer-delay-requested-slots: 0
-# should job specific temporary directory be sweeped after job execution
-comp-sweep-work-dir: true
-# schedule timeout check interval, milliseconds
-comp-timeout-check-interval: 1000
-# how of to send a job heartbeat messages, milliseconds
-comp-heartbeat-interval: 10000
-# how of to send a comp available message, milliseconds
-comp-status-interval: 30000
-# name of the module to enable or disable
-comp-module-filter-name: kielipankki
-# 'exclude' disables the specified module and enables all other modules, 'include' enables the specified module and disables all other modules
-comp-module-filter-mode: exclude
 # how often to monitor job resource usage or -1 to disable it, milliseconds
 comp-resource-monitoring-interval: 10000
 # timeout after which a job is killed, seconds
@@ -327,9 +302,9 @@ comp-input-file-cipher: ""
 
 # scheduler
 
-# max time for comps to decide if it can run the job, seconds
+# a scheduled job that hasn't started in five times this is put back in the queue, seconds
 scheduler-wait-timeout: 1
-# max time for new job to wait for available comp, seconds
+# max time for new job to wait for available job slots, seconds
 scheduler-wait-runnable-timeout: 604800 # a week
 # how long to wait for job heartbeats before giving up, seconds
 # this must be longer than scheduler-bash-job-timer-interval + duration of job checks
@@ -363,8 +338,6 @@ scheduler-bash-threads: 4
 scheduler-bash-max-slots: 5
 # max valid time of the session tokens for the SingleShotComp, days
 scheduler-bash-token-valid-time: 14
-# enable BashJobScheduler
-scheduler-bash-enabled: true
 
 # load default bash-job-scheduler scripts from the jar package. Change to "bash-job-scheduler/k3s" if running in K3s.
 # "bash-job-scheduler/process" runs the job in a process with the classpath of the running backend, see its run.bash
