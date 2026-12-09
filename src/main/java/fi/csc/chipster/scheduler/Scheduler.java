@@ -52,6 +52,11 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
     private static final String CONF_GET_JOBS_FROM_DB = "scheduler-get-jobs-from-db";
 
     public static final String CONF_WAIT_TIMEOUT = "scheduler-wait-timeout";
+    /**
+     * A scheduled job that hasn't started in this many times
+     * scheduler-wait-timeout is put back in the queue
+     */
+    private static final int SCHEDULED_TIMEOUT_FACTOR = 5;
     public static final String CONF_WAIT_RUNNABLE_TIMEOUT = "scheduler-wait-runnable-timeout";
     public static final String CONF_HEARTBEAT_LOST_TIMEOUT = "scheduler-heartbeat-lost-timeout";
     public static final String CONF_JOB_TIMER_INTERVAL = "scheduler-job-timer-interval";
@@ -117,8 +122,8 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         logger.info("remove job if heartbeat is lost for " + heartbeatLostTimeout + " seconds");
         logger.info("max scheduled and running slots: " + maxScheduledAndRunningSlotsPerUser);
         logger.info("max slots in queue per user: " + maxNewSlotsPerUser);
-        logger.info("a scheduled job is put back in the queue if it hasn't started in " + waitTimeout * 5
-                + " seconds");
+        logger.info("a scheduled job is put back in the queue if it hasn't started in "
+                + waitTimeout * SCHEDULED_TIMEOUT_FACTOR + " seconds");
 
         this.serviceLocator = new ServiceLocatorClient(config);
         this.authService = new AuthenticationClient(serviceLocator, username, password, Role.SERVER);
@@ -192,15 +197,6 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                 config, authService, this.serviceLocator);
 
         logger.info("scheduler is up and running");
-    }
-
-    /**
-     * The JobScheduler that runs the job. BashJobScheduler is the only one since
-     * the offer-based OfferJobScheduler and its RestCompServer were removed, so
-     * this doesn't look at the job any more.
-     */
-    private JobScheduler getJobScheduler(SchedulerJob job) {
-        return bashJobScheduler;
     }
 
     /**
@@ -286,10 +282,10 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                         int slots = getSlots(job, tool);
                         Integer storage = getStorage(job, tool);
 
-                        SchedulerJob schedulerJob = jobs.addRunningJob(
+                        jobs.addRunningJob(
                                 new IdPair(idPair.getSessionId(), idPair.getJobId()), job.getCreatedBy(),
                                 slots, storage, tool, runtime);
-                        this.getJobScheduler(schedulerJob).addRunningJob(idPair, slots, storage, tool, runtime);
+                        this.bashJobScheduler.addRunningJob(idPair, slots, storage, tool, runtime);
                     } catch (RestException | IOException e) {
                         logger.error("could add a running job " + asShort(idPair.getJobId()), e);
                     }
@@ -474,10 +470,9 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                     SchedulerJob removedJob = jobs.remove(jobIdPair);
 
                     if (removedJob != null) {
-                        JobScheduler jobScheduler = this.getJobScheduler(removedJob);
-                        jobScheduler.removeFinishedJob(jobIdPair);
+                        this.bashJobScheduler.removeFinishedJob(jobIdPair);
 
-                        newResourcesAvailable(jobScheduler);
+                        newResourcesAvailable(this.bashJobScheduler);
                     } else {
                         logger.error("job not found");
                     }
@@ -521,8 +516,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         }
 
         if (removedJob != null) {
-            this.getJobScheduler(removedJob)
-                    .cancelJob(jobIdPair);
+            this.bashJobScheduler.cancelJob(jobIdPair);
         }
     }
 
@@ -549,14 +543,14 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             // check if scheduled job is actually running already
 
             for (IdPair jobIdPair : jobs.getScheduledJobs().keySet()) {
-                JobScheduler jobScheduler = this.getJobScheduler(jobs.get(jobIdPair));
-                Instant lastHeartbeat = jobScheduler.getLastHeartbeat(jobIdPair);
+                Instant lastHeartbeat = this.bashJobScheduler.getLastHeartbeat(jobIdPair);
 
                 if (lastHeartbeat == null) {
 
                     // not running yet
 
-                    if (jobs.get(jobIdPair).getTimeSinceScheduled() > this.waitTimeout * 5) {
+                    if (jobs.get(jobIdPair).getTimeSinceScheduled() > this.waitTimeout
+                            * SCHEDULED_TIMEOUT_FACTOR) {
                         // JobSchedule should have call busy() already
                         logger.warn("JobScheduler has kept " + jobIdPair + " in scheduled state too long, timeout");
                         this.busy(jobIdPair);
@@ -575,7 +569,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             // comp and the job is lost
 
             for (IdPair jobIdPair : jobs.getRunningJobs().keySet()) {
-                JobScheduler jobScheduler = this.getJobScheduler(jobs.get(jobIdPair));
+                JobScheduler jobScheduler = this.bashJobScheduler;
                 Instant lastHeartbeat = jobScheduler.getLastHeartbeat(jobIdPair);
 
                 // the job never really started. Probably comp startup failed because of missing
@@ -723,7 +717,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
         } else {
 
-            JobScheduler jobScheduler = this.getJobScheduler(jobState);
+            JobScheduler jobScheduler = this.bashJobScheduler;
             logger.info("schedule job " + idPair + " using " + jobScheduler.getClass().getSimpleName());
             jobScheduler.scheduleJob(idPair, jobState.getSlots(), jobState.getStorage(), jobState.getTool(),
                     jobState.getRuntime());
@@ -816,7 +810,6 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         synchronized (jobs) {
 
             newJobs = jobs.getNewJobs().entrySet().stream()
-                    .filter(e -> getJobScheduler(jobs.get(e.getKey())) == jobScheduler)
                     .sorted((e1, e2) -> e1.getValue().getNewTimestamp().compareTo(e2.getValue().getNewTimestamp()))
                     .map(e -> e.getKey()).collect(Collectors.toList());
         }
