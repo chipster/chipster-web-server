@@ -125,17 +125,22 @@ auth-allow-default-passwords: true
 - `url-ext-web-server: http://localhost:4200` — CORS filter allows requests
   from the Angular dev server
 
-To run Python jobs (system only has `python3`, not `python`):
+To run Python and R jobs (system only has `python3`, not `python`, and the default `R` runtime is
+tools-bin's `/opt/chipster/tools/R-3.2.3/bin/R`, which the container doesn't have):
 ```yaml
 toolbox-runtime-command-python: python3
+toolbox-runtime-command-R: R
 ```
 
-**Job scheduling:** When running in the container, the scheduler cannot start new containers — use "process" scripts to run jobs directly as processes.
+**Job scheduling:** When running in the container, the scheduler cannot start new containers, so
+the jobs run directly as processes with the default `process` scripts
+(`scheduler-bash-script-dir-in-jar: "bash-job-scheduler/process"`). They start each job's
+`SingleShotComp` with the java and the classpath of the running backend, so a job starts in
+seconds, but runs the backend's code: restart the backend after changing comp.
 
-Create an empty `~/.bash_profile` if missing, to suppress a non-fatal job script warning:
-```
-touch /home/claudeuser/.bash_profile
-```
+Only the tools that need nothing but the plain runtime can run, e.g. the Tests category of the misc
+module (`test-data-in-out.R`, `test-data-in-out-without-tools-bin.py`): the container has R and
+python3, but neither tools-bin nor the R packages of the real tools.
 
 ### Selecting the configuration files
 
