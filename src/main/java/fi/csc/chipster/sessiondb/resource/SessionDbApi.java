@@ -22,10 +22,14 @@ import fi.csc.chipster.sessiondb.model.Dataset;
 import fi.csc.chipster.sessiondb.model.DatasetIdPair;
 import fi.csc.chipster.sessiondb.model.File;
 import fi.csc.chipster.sessiondb.model.FileState;
+import fi.csc.chipster.sessiondb.model.Input;
 import fi.csc.chipster.sessiondb.model.Job;
 import fi.csc.chipster.sessiondb.model.JobIdPair;
 import fi.csc.chipster.sessiondb.model.Label;
 import fi.csc.chipster.sessiondb.model.LabelIdPair;
+import fi.csc.chipster.sessiondb.model.MetadataFile;
+import fi.csc.chipster.sessiondb.model.Output;
+import fi.csc.chipster.sessiondb.model.Parameter;
 import fi.csc.chipster.sessiondb.model.Rule;
 import fi.csc.chipster.sessiondb.model.Session;
 import fi.csc.chipster.sessiondb.model.SessionEvent;
@@ -321,8 +325,7 @@ public class SessionDbApi {
     public void updateDataset(Dataset newDataset, Dataset dbDataset, UUID sessionId,
             org.hibernate.Session hibernateSession) {
 
-        newDataset.setNotes(
-                removeNulCharacters(newDataset.getNotes(), "notes of dataset " + newDataset.getDatasetId()));
+        removeNulCharacters(newDataset);
 
         FileState fileState = null;
 
@@ -345,8 +348,7 @@ public class SessionDbApi {
 
     public void createDataset(Dataset dataset, UUID sessionId, org.hibernate.Session hibernateSession) {
 
-        dataset.setNotes(
-                removeNulCharacters(dataset.getNotes(), "notes of dataset " + dataset.getDatasetId()));
+        removeNulCharacters(dataset);
 
         checkFileModification(dataset, hibernateSession);
 
@@ -449,6 +451,48 @@ public class SessionDbApi {
         job.setStateDetail(removeNulCharacters(job.getStateDetail(), "state detail" + id));
         job.setSourceCode(removeNulCharacters(job.getSourceCode(), "source code" + id));
         job.setToolDescription(removeNulCharacters(job.getToolDescription(), "tool description" + id));
+
+        // jsonb columns can't store NUL characters (\u0000) either
+        if (job.getParameters() != null) {
+            for (Parameter p : job.getParameters()) {
+                String pid = " of parameter " + p.getParameterId() + id;
+                p.setValue(removeNulCharacters(p.getValue(), "value" + pid));
+                p.setDisplayName(removeNulCharacters(p.getDisplayName(), "display name" + pid));
+                p.setDescription(removeNulCharacters(p.getDescription(), "description" + pid));
+            }
+        }
+        if (job.getInputs() != null) {
+            for (Input i : job.getInputs()) {
+                String iid = " of input " + i.getInputId() + id;
+                i.setDisplayName(removeNulCharacters(i.getDisplayName(), "display name" + iid));
+                i.setDatasetName(removeNulCharacters(i.getDatasetName(), "dataset name" + iid));
+                i.setDescription(removeNulCharacters(i.getDescription(), "description" + iid));
+            }
+        }
+        if (job.getOutputs() != null) {
+            for (Output o : job.getOutputs()) {
+                o.setDisplayName(removeNulCharacters(o.getDisplayName(),
+                        "display name of output " + o.getOutputId() + id));
+            }
+        }
+        removeNulCharacters(job.getMetadataFiles(), id);
+    }
+
+    private void removeNulCharacters(Dataset dataset) {
+        String id = " of dataset " + dataset.getDatasetId();
+        dataset.setNotes(removeNulCharacters(dataset.getNotes(), "notes" + id));
+        removeNulCharacters(dataset.getMetadataFiles(), id);
+    }
+
+    private static void removeNulCharacters(List<MetadataFile> metadataFiles, String id) {
+        if (metadataFiles == null) {
+            return;
+        }
+        for (MetadataFile f : metadataFiles) {
+            String fid = " of metadata file " + f.getName() + id;
+            f.setContent(removeNulCharacters(f.getContent(), "content" + fid));
+            f.setName(removeNulCharacters(f.getName(), "name" + fid));
+        }
     }
 
     /**
