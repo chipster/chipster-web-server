@@ -219,11 +219,12 @@ public class RuleResource {
         try {
             this.sessionDbApi.deleteRule(ruleToDelete.getSession(), ruleToDelete, hibernate.session(), true);
         } catch (PersistenceException e) {
-            // the deletion of the session deleted the same rule at the same time
+            // another request deleted the same rule at the same time, e.g. the deletion of the
+            // session, or something of the session that this request deletes with its last rule
             if (!SessionDbApi.isCausedBy(e, OptimisticLockException.class, StaleStateException.class)) {
                 throw e;
             }
-            throw new ConflictException("the rule was deleted at the same time, try again");
+            throw new ConflictException("the rule or its session was modified at the same time, try again");
         }
 
         if (session != null) {
