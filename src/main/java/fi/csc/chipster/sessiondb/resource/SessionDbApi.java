@@ -11,9 +11,12 @@ import java.util.stream.Collectors;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.hibernate.SessionEventListener;
+import org.hibernate.StaleStateException;
+import org.hibernate.exception.ConstraintViolationException;
 import org.hibernate.query.MutationQuery;
 
 import fi.csc.chipster.rest.RestUtils;
+import fi.csc.chipster.rest.exception.ConflictException;
 import fi.csc.chipster.rest.hibernate.HibernateUtil;
 import fi.csc.chipster.rest.hibernate.HibernateUtil.HibernateRunnable;
 import fi.csc.chipster.rest.websocket.PubSubServer;
@@ -33,6 +36,8 @@ import fi.csc.chipster.sessiondb.model.SessionEvent;
 import fi.csc.chipster.sessiondb.model.SessionEvent.EventType;
 import fi.csc.chipster.sessiondb.model.SessionEvent.ResourceType;
 import fi.csc.chipster.sessiondb.model.SessionState;
+import jakarta.persistence.OptimisticLockException;
+import jakarta.persistence.PersistenceException;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.JoinType;
@@ -133,6 +138,11 @@ public class SessionDbApi {
         hibernateSession.addEventListeners(new SessionEventListener() {
             @Override
             public void transactionCompletion(boolean successful) {
+                // nothing changed if the transaction was rolled back. Especially file-storage
+                // must not delete the files of datasets that still exist
+                if (!successful) {
+                    return;
+                }
                 // publish the original event
                 events.publish(topic, obj);
 
@@ -152,6 +162,9 @@ public class SessionDbApi {
         hibernateSession.addEventListeners(new SessionEventListener() {
             @Override
             public void transactionCompletion(boolean successful) {
+                if (!successful) {
+                    return;
+                }
                 events.publishAllTopics(event, topicsToSkip);
             }
         });
@@ -182,6 +195,8 @@ public class SessionDbApi {
     public boolean deleteSession(Session session) {
 
         UUID sessionId = session.getSessionId();
+        // before setSessionState() below changes it in the object
+        SessionState loadedState = session.getState();
 
         /*
          * Run in separate transaction so that others will see the state change
@@ -206,44 +221,254 @@ public class SessionDbApi {
         }
 
         /*
-         * All datasets have to be removed first, because the dataset owns the reference
-         * between the dataset and the session. This also generates the necessary events
-         * e.g. to remove files.
+         * A session in the DELETE state is left from an earlier deletion that failed. Its state
+         * before that isn't known, so make it READY rather than leave it read-only for good.
+         * READY keeps it from being cleaned up like an unsaved temporary session.
+         *
+         * The state is from the start of this request, so a failed deletion can undo a save that
+         * committed in between, see the known limitations in PR #77.
          */
-        for (Dataset dataset : SessionDbApi.getDatasets(hibernate.session(), session)) {
-            deleteDataset(dataset, sessionId);
+        SessionState previousState = SessionState.DELETE == loadedState ? SessionState.READY : loadedState;
+
+        /*
+         * If this transaction fails, the session and its contents stay, so put the previous state
+         * back. Otherwise the session would stay read-only. This covers also the deletions of
+         * several sessions in one transaction, e.g. when an admin deletes a user.
+         */
+        hibernate.session().addEventListeners(new SessionEventListener() {
+            @Override
+            public void transactionCompletion(boolean successful) {
+                if (successful) {
+                    return;
+                }
+                logger.info("deletion of session " + sessionId + " failed, set its state back to " + previousState);
+                // only if it's still in the DELETE state and wasn't deleted by another request
+                HibernateUtil.runInTransaction(
+                        innerSession -> setSessionState(session, previousState, SessionState.DELETE, innerSession),
+                        hibernate.getSessionFactory(), false);
+            }
+        });
+
+        /*
+         * All datasets have to be removed first, because the dataset owns the reference
+         * between the dataset and the session.
+         */
+        if (!deleteDatasetsAndJobs(session)) {
+            logger.info("session " + sessionId + " was deleted by another request");
+            return false;
         }
 
-        // see the note about datasets above
-        for (Job job : getJobs(hibernate.session(), session)) {
-            deleteJob(job, sessionId, hibernate.session());
+        try {
+            // see the note about datasets above
+            for (Rule rule : ruleTable.getRules(sessionId)) {
+                // argument "deleteSessionIfLastRule" is set to false, because it would call
+                // this method again
+                deleteRule(session, rule, hibernate.session(), false);
+            }
+
+            // Labels have no JPA relationship or database cascade to the session, so
+            // they must be deleted explicitly or they would be orphaned. The datasets
+            // that referenced these labels are already deleted above, so there is no
+            // need to scrub labelIds from datasets the way deleteLabel() does.
+            for (Label label : getLabels(hibernate.session(), sessionId)) {
+                HibernateUtil.delete(label, label.getLabelIdPair(), hibernate.session());
+                publish(SessionDbTopicConfig.SESSIONS_TOPIC_PREFIX + sessionId.toString(),
+                        new SessionEvent(sessionId, ResourceType.LABEL, label.getLabelId(), EventType.DELETE),
+                        hibernate.session());
+            }
+        } catch (PersistenceException e) {
+            // a user deleted their own rule or a label at the same time (that doesn't check the
+            // session state), so it was already gone
+            if (!isCausedBy(e, OptimisticLockException.class, StaleStateException.class)) {
+                throw e;
+            }
+            // or another deletion of the same session deleted them
+            logger.warn("session " + sessionId + " was modified or deleted during the deletion");
+            throw new ConflictException("the session was modified or deleted during the deletion, try again");
         }
 
-        // see the note about datasets above
-        for (Rule rule : ruleTable.getRules(sessionId)) {
-            // argument "deleteSessionIfLastRule" is set to false, because it would call
-            // this method again
-            deleteRule(session, rule, hibernate.session(), false);
+        /*
+         * Writes to the session are refused after the state change above, but a write that
+         * checked the state just before it may still commit during the deletion. Its rows would
+         * be left behind without a session (or a new rule would fail the deletion of the session
+         * on its foreign key), so fail and let the client try again.
+         */
+        String countQuery = "select count(*) from %s x where x.%s = :sessionId";
+        for (String[] entity : new String[][] { { "Dataset", "datasetIdPair.sessionId" },
+                { "Job", "jobIdPair.sessionId" }, { "Label", "labelIdPair.sessionId" },
+                { "Rule", "session.sessionId" } }) {
+            long left = hibernate.session()
+                    .createQuery(String.format(countQuery, entity[0], entity[1]), Long.class)
+                    .setParameter("sessionId", sessionId).getSingleResult();
+            if (left > 0) {
+                throw sessionModifiedDuringDeletion(sessionId);
+            }
         }
 
-        // Labels have no JPA relationship or database cascade to the session, so
-        // they must be deleted explicitly or they would be orphaned. The datasets
-        // that referenced these labels are already deleted above, so there is no
-        // need to scrub labelIds from datasets the way deleteLabel() does.
-        for (Label label : getLabels(hibernate.session(), sessionId)) {
-            HibernateUtil.delete(label, label.getLabelIdPair(), hibernate.session());
-            publish(SessionDbTopicConfig.SESSIONS_TOPIC_PREFIX + sessionId.toString(),
-                    new SessionEvent(sessionId, ResourceType.LABEL, label.getLabelId(), EventType.DELETE),
-                    hibernate.session());
+        /*
+         * A session update that checked the state just before the state change can still
+         * overwrite it with its old state, which would let writes through again. Query the
+         * state, because the Hibernate session would return its own copy.
+         */
+        SessionState state = getStateInDb(sessionId);
+        if (state == null) {
+            logger.info("session " + sessionId + " was deleted by another request");
+            return false;
+        }
+        if (SessionState.DELETE != state) {
+            throw sessionModifiedDuringDeletion(sessionId);
         }
 
-        HibernateUtil.delete(session, session.getSessionId(), hibernate.session());
+        try {
+            // a statement instead of HibernateUtil.delete(), which would fail if another request
+            // deleted the session after the query above
+            int deleted = hibernate.session()
+                    .createMutationQuery("delete from Session s where s.sessionId = :sessionId")
+                    .setParameter("sessionId", sessionId)
+                    .executeUpdate();
+            hibernate.session().detach(session);
+            if (deleted == 0) {
+                logger.info("session " + sessionId + " was deleted by another request");
+                return false;
+            }
+        } catch (PersistenceException e) {
+            // a rule created after the check above
+            if (!isCausedBy(e, ConstraintViolationException.class)) {
+                throw e;
+            }
+            throw sessionModifiedDuringDeletion(sessionId);
+        }
 
         SessionEvent event = new SessionEvent(sessionId, ResourceType.SESSION, null, EventType.DELETE,
                 session.getState());
         publish(SessionDbTopicConfig.SESSIONS_TOPIC_PREFIX + sessionId.toString(), event, hibernate.session());
 
         return true;
+    }
+
+    /**
+     * Delete all datasets and jobs of the session, and the files that no other dataset uses
+     *
+     * Each table is deleted with one statement, whatever the size of the session. Deleting the
+     * rows one by one with deleteDataset() and deleteJob() took two statements for each row,
+     * because Hibernate updated each row before deleting it (it doesn't see the JSON columns as
+     * unchanged), and a query for each dataset's file.
+     *
+     * The events are the same as from deleteDataset(), deleteJob() and deleteFile().
+     *
+     * @param session
+     * @return false if another request deleted the session in between, and nothing was done
+     */
+    private boolean deleteDatasetsAndJobs(Session session) {
+
+        UUID sessionId = session.getSessionId();
+        org.hibernate.Session hibernateSession = hibernate.session();
+
+        List<Dataset> datasets = SessionDbApi.getDatasets(hibernateSession, session);
+        List<Job> jobs = getJobs(hibernateSession, session);
+
+        // files of this session's datasets that no dataset of other sessions uses
+        List<File> files = hibernateSession.createQuery(
+                "select distinct d.file from Dataset d where d.datasetIdPair.sessionId = :sessionId "
+                        + "and not exists (from Dataset other where other.file = d.file "
+                        + "and other.datasetIdPair.sessionId <> :sessionId)",
+                File.class)
+                .setParameter("sessionId", sessionId)
+                .list();
+
+        int deletedDatasets = hibernateSession
+                .createMutationQuery("delete from Dataset d where d.datasetIdPair.sessionId = :sessionId")
+                .setParameter("sessionId", sessionId)
+                .executeUpdate();
+
+        int deletedJobs = hibernateSession
+                .createMutationQuery("delete from Job j where j.jobIdPair.sessionId = :sessionId")
+                .setParameter("sessionId", sessionId)
+                .executeUpdate();
+
+        // a dataset or job committed after the listing above would be deleted without its events
+        // and its file
+        if (deletedDatasets != datasets.size() || deletedJobs != jobs.size()) {
+            // or another deletion of the same session deleted them, while this one waited for its
+            // locks
+            if (getStateInDb(sessionId) == null) {
+                return false;
+            }
+            throw sessionModifiedDuringDeletion(sessionId);
+        }
+
+        // the JDBC driver allows at most 32767 parameters in one statement
+        List<UUID> fileIds = files.stream().map(File::getFileId).collect(Collectors.toList());
+        try {
+            for (int i = 0; i < fileIds.size(); i += 1000) {
+                hibernateSession.createMutationQuery("delete from File f where f.fileId in (:fileIds)")
+                        .setParameterList("fileIds", fileIds.subList(i, Math.min(i + 1000, fileIds.size())))
+                        .executeUpdate();
+            }
+        } catch (PersistenceException e) {
+            if (!isCausedBy(e, ConstraintViolationException.class)) {
+                throw e;
+            }
+            // a dataset of another session started to use the file after the query above, e.g. when
+            // the dataset was copied there. The next try sees it and keeps the file.
+            throw sessionModifiedDuringDeletion(sessionId);
+        }
+
+        // the bulk deletes bypass the Hibernate session, so don't let it keep the deleted objects
+        datasets.forEach(hibernateSession::detach);
+        jobs.forEach(hibernateSession::detach);
+        files.forEach(hibernateSession::detach);
+
+        for (File file : files) {
+            // delete from storage
+            publish(SessionDbTopicConfig.ALL_FILES_TOPIC,
+                    new SessionEvent(null, ResourceType.FILE, file.getFileId(), EventType.DELETE, null,
+                            RestUtils.asJson(file), null),
+                    hibernateSession);
+        }
+
+        for (Dataset dataset : datasets) {
+            publish(SessionDbTopicConfig.SESSIONS_TOPIC_PREFIX + sessionId.toString(),
+                    new SessionEvent(sessionId, ResourceType.DATASET, dataset.getDatasetId(), EventType.DELETE),
+                    hibernateSession);
+        }
+
+        for (Job job : jobs) {
+            publish(SessionDbTopicConfig.SESSIONS_TOPIC_PREFIX + sessionId.toString(),
+                    new SessionEvent(sessionId, ResourceType.JOB, job.getJobId(), EventType.DELETE, job.getState()),
+                    hibernateSession);
+        }
+
+        return true;
+    }
+
+    /**
+     * The state of the session in the db, not the copy in the Hibernate session
+     *
+     * @param sessionId
+     * @return null if the session doesn't exist
+     */
+    private SessionState getStateInDb(UUID sessionId) {
+        return hibernate.session()
+                .createQuery("select s.state from Session s where s.sessionId = :sessionId", SessionState.class)
+                .setParameter("sessionId", sessionId).uniqueResult();
+    }
+
+    @SafeVarargs
+    static boolean isCausedBy(Throwable e, Class<? extends Throwable>... types) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            for (Class<? extends Throwable> type : types) {
+                if (type.isInstance(t)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static ConflictException sessionModifiedDuringDeletion(UUID sessionId) {
+        logger.warn("session " + sessionId + " was modified during the deletion");
+        return new ConflictException("the session was modified during the deletion, try again");
     }
 
     /**
