@@ -48,8 +48,17 @@ public class SessionDbTopicConfig extends ChipsterTopicConfig {
     public boolean isAuthorized(final AuthPrincipal principal, String topic) {
         logger.info("check topic authorization for topic " + topic);
 
-        if (ALL_JOBS_TOPIC.equals(topic) || ALL_FILES_TOPIC.equals(topic)) {
-            return principal.getRoles().contains(Role.SERVER);
+        if (ALL_JOBS_TOPIC.equals(topic)) {
+            /*
+             * Only the subscribers of the topic are allowed. The job events carry the
+             * sessionId, so any other service could collect the IDs of all sessions with
+             * job activity.
+             */
+            return principal.getRoles().contains(Role.SCHEDULER) || principal.getRoles().contains(Role.JOB_HISTORY);
+
+        } else if (ALL_FILES_TOPIC.equals(topic)) {
+            return principal.getRoles().contains(Role.FILE_STORAGE)
+                    || principal.getRoles().contains(Role.S3_STORAGE);
 
         } else if (ALL_DATASETS_TOPIC.equals(topic) || ALL_AUTHORIZATIONS_TOPIC.equals(topic)
                 || ALL_SESSIONS_TOPIC.equals(topic)) {
