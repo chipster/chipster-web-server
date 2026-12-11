@@ -1,8 +1,11 @@
 package fi.csc.chipster.rest.token;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -53,6 +56,8 @@ public class TokenRequestFilter implements ContainerRequestFilter {
 
     private Set<String> allowedRoles = new HashSet<>();
 
+    private List<Pattern> unauthenticatedGetPaths = new ArrayList<>();
+
     public TokenRequestFilter(AuthenticationClient authService) {
         this.authService = authService;
     }
@@ -87,7 +92,7 @@ public class TokenRequestFilter implements ContainerRequestFilter {
         }
 
         if (password == null) {
-            if (allowedRoles.contains(Role.UNAUTHENTICATED)) {
+            if (isUnauthenticatedAllowed(requestContext.getMethod(), requestContext.getUriInfo().getPath())) {
                 // this filter is configured to pass non-authenticated users through
                 requestContext.setSecurityContext(new AuthSecurityContext(new AuthPrincipal(Role.UNAUTHENTICATED),
                         requestContext.getSecurityContext()));
@@ -164,5 +169,36 @@ public class TokenRequestFilter implements ContainerRequestFilter {
     public void addAllowedRole(String role) {
 
         this.allowedRoles.add(role);
+    }
+
+    /**
+     * Let GET requests without a token through to the paths that match this
+     * regular expression
+     * 
+     * The requests get Role.UNAUTHENTICATED, so the resource methods must allow it
+     * in their @RolesAllowed. Use this instead of addAllowedRole(Role.UNAUTHENTICATED)
+     * to keep the rest of the API closed to requests without a token, even if a
+     * resource method is missing its @RolesAllowed.
+     * 
+     * @param pathRegex path relative to the base URI, without the leading slash,
+     *                  e.g. "news". The whole path must match.
+     */
+    public void addUnauthenticatedGetPath(String pathRegex) {
+        this.unauthenticatedGetPaths.add(Pattern.compile(pathRegex));
+    }
+
+    boolean isUnauthenticatedAllowed(String method, String path) {
+
+        if (allowedRoles.contains(Role.UNAUTHENTICATED)) {
+            return true;
+        }
+
+        if (!"GET".equals(method) || path == null) {
+            return false;
+        }
+
+        String relativePath = path.startsWith("/") ? path.substring(1) : path;
+
+        return unauthenticatedGetPaths.stream().anyMatch(pattern -> pattern.matcher(relativePath).matches());
     }
 }
