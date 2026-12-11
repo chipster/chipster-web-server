@@ -820,6 +820,11 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             for (IdPair idPair : newJobs) {
                 SchedulerJob jobState = jobs.get(idPair);
 
+                if (jobState == null) {
+                    // cancelled or finished after the list was collected
+                    continue;
+                }
+
                 schedule(idPair, jobState);
             }
         }

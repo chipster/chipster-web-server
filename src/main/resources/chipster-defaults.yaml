@@ -302,7 +302,7 @@ comp-input-file-cipher: ""
 
 # scheduler
 
-# a scheduled job that hasn't started in five times this is put back in the queue, seconds
+# a scheduled job that hasn't started in SCHEDULED_TIMEOUT_FACTOR (see Scheduler.java) times this is put back in the queue, seconds
 scheduler-wait-timeout: 1
 # max time for new job to wait for available job slots, seconds
 scheduler-wait-runnable-timeout: 604800 # a week
