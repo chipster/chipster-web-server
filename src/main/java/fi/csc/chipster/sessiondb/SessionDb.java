@@ -112,6 +112,9 @@ public class SessionDb implements ServerComponent {
         hibernate = new HibernateUtil(config, Role.SESSION_DB, hibernateClasses);
 
         this.tokenRequestFilter = new TokenRequestFilter(authService);
+        // the news can be read without logging in, everything else needs a token
+        this.tokenRequestFilter.addUnauthenticatedGetPath(NewsResource.PATH_NEWS);
+        this.tokenRequestFilter.addUnauthenticatedGetPath(NewsResource.PATH_NEWS + "/" + NewsResource.UUID_REGEX);
 
         this.ruleTable = new RuleTable(hibernate);
         this.sessionDbApi = new SessionDbApi(hibernate, ruleTable);

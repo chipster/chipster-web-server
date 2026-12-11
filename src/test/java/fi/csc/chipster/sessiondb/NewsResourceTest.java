@@ -1,6 +1,7 @@
 package fi.csc.chipster.sessiondb;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.util.UUID;
@@ -17,6 +18,7 @@ import fi.csc.chipster.rest.Config;
 import fi.csc.chipster.rest.RestUtils;
 import fi.csc.chipster.rest.TestServerLauncher;
 import fi.csc.chipster.sessiondb.model.News;
+import fi.csc.chipster.sessiondb.resource.NewsApi;
 
 @Tag("integration")
 public class NewsResourceTest {
@@ -24,6 +26,7 @@ public class NewsResourceTest {
     private static TestServerLauncher launcher;
     private static SessionDbClient user1Client;
     private static SessionDbClient noAuthClient;
+    private static SessionDbClient unparseableTokenClient;
     private static SessionDbAdminClient adminClient;
     private static SessionDbAdminClient noAuthAdminClient;
 
@@ -34,6 +37,8 @@ public class NewsResourceTest {
 
         user1Client = new SessionDbClient(launcher.getServiceLocator(), launcher.getUser1Token(), Role.CLIENT);
         noAuthClient = new SessionDbClient(launcher.getServiceLocator(), null, Role.CLIENT);
+        unparseableTokenClient = new SessionDbClient(launcher.getServiceLocator(), launcher.getUnparseableToken(),
+                Role.CLIENT);
         noAuthAdminClient = new SessionDbAdminClient(launcher.getServiceLocatorForAdmin(), null);
         adminClient = new SessionDbAdminClient(launcher.getServiceLocatorForAdmin(), launcher.getAdminToken());
     }
@@ -78,15 +83,27 @@ public class NewsResourceTest {
         return client.createNews(news);
     }
 
+    /**
+     * The public news API serves a cache, so a news item created in the admin API
+     * shows up there only after the cache has expired
+     */
+    private static void waitForCache() throws InterruptedException {
+        Thread.sleep(NewsApi.CACHE_MAX_AGE_MS + 100);
+    }
+
     @Test
-    public void get() throws RestException {
+    public void get() throws RestException, InterruptedException {
 
         UUID newsId = createNews(adminClient);
+        waitForCache();
 
         user1Client.getNews(newsId);
 
-        // auth tests
-        testGetNews(401, newsId, noAuthClient);
+        // the news can be read without logging in
+        noAuthClient.getNews(newsId);
+
+        // but a token that is sent must be valid
+        testGetNews(401, newsId, unparseableTokenClient);
     }
 
     private void testGetNews(int expected, UUID newsId, SessionDbClient client) {
@@ -99,17 +116,21 @@ public class NewsResourceTest {
     }
 
     @Test
-    public void getAll() throws RestException {
+    public void getAll() throws RestException, InterruptedException {
 
         UUID testValue = RestUtils.createUUID();
 
         createNews(adminClient, "{\"testKey\": \"" + testValue.toString() + "\"}");
+        waitForCache();
 
         // check that the testValue is found from the list of all news
-        RestUtils.asJson(user1Client.getNews()).contains(testValue.toString());
+        assertTrue(RestUtils.asJson(user1Client.getNews()).contains(testValue.toString()));
 
-        // auth tests
-        testGetAllNews(401, noAuthClient);
+        // the news can be read without logging in
+        assertTrue(RestUtils.asJson(noAuthClient.getNews()).contains(testValue.toString()));
+
+        // but a token that is sent must be valid
+        testGetAllNews(401, unparseableTokenClient);
     }
 
     private void testGetAllNews(int expected, SessionDbClient client) {
@@ -122,9 +143,10 @@ public class NewsResourceTest {
     }
 
     @Test
-    public void put() throws RestException {
+    public void put() throws RestException, InterruptedException {
 
         UUID newsId = createNews(adminClient);
+        waitForCache();
 
         News news = user1Client.getNews(newsId);
 
