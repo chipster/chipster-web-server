@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -87,9 +88,11 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
     private long heartbeatLostTimeout;
 
     private long waitTimeout;
+    /** Set while rescheduleNewJobs() runs, see there */
+    private boolean rescheduling = false;
 
     /**
-     * A scheduled job that hasn't started in this many times
+     * A scheduled job that the job scheduler hasn't accepted in this many times
      * scheduler-wait-timeout is put back in the queue
      */
     private static final int SCHEDULED_TIMEOUT_FACTOR = 5;
@@ -284,9 +287,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                         int slots = getSlots(job, tool);
                         Integer storage = getStorage(job, tool);
 
-                        jobs.addRunningJob(
-                                new IdPair(idPair.getSessionId(), idPair.getJobId()), job.getCreatedBy(),
-                                slots, storage, tool, runtime);
+                        jobs.addRunningJob(idPair, job.getCreatedBy(), slots, storage, tool, runtime);
                         this.bashJobScheduler.addRunningJob(idPair, slots, storage, tool, runtime);
                     } catch (RestException | IOException e) {
                         logger.error("could add a running job " + asShort(idPair.getJobId()), e);
@@ -469,12 +470,9 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                 if (job.getState().isFinishedByComp()) {
                     logger.info("job " + jobIdPair + " finished by comp");
 
-                    SchedulerJob removedJob = jobs.remove(jobIdPair);
-
-                    if (removedJob != null) {
+                    if (jobs.get(jobIdPair) != null) {
                         this.bashJobScheduler.removeFinishedJob(jobIdPair);
-
-                        rescheduleNewJobs();
+                        removeJob(jobIdPair);
                     } else {
                         logger.error("job not found");
                     }
@@ -509,20 +507,13 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
     private void cancelJob(IdPair jobIdPair) {
 
-        SchedulerJob removedJob = null;
-
         synchronized (jobs) {
 
             logger.info("cancel job " + jobIdPair);
-            removedJob = jobs.remove(jobIdPair);
-        }
 
-        if (removedJob != null) {
-            this.bashJobScheduler.cancelJob(jobIdPair);
-
-            // the cancelled job may have held the slots that a waiting job needs
-            synchronized (jobs) {
-                rescheduleNewJobs();
+            if (jobs.get(jobIdPair) != null) {
+                this.bashJobScheduler.cancelJob(jobIdPair);
+                removeJob(jobIdPair);
             }
         }
     }
@@ -575,8 +566,6 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             // unexpected has happened for the
             // comp and the job is lost
 
-            boolean lostJobs = false;
-
             for (IdPair jobIdPair : jobs.getRunningJobs().keySet()) {
                 Instant lastHeartbeat = this.bashJobScheduler.getLastHeartbeat(jobIdPair);
 
@@ -613,13 +602,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                     // try to clean-up in any case
                     this.bashJobScheduler.removeFinishedJob(jobIdPair);
                     expire(jobIdPair, expirationMessage, compLog);
-                    lostJobs = true;
                 }
-            }
-
-            // the lost jobs may have held the slots that a waiting job needs
-            if (lostJobs) {
-                rescheduleNewJobs();
             }
         }
 
@@ -746,7 +729,9 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
      */
     public void expire(IdPair jobId, String reason, String screenOutput) {
         logger.warn("expire job " + jobId + ": " + reason);
-        jobs.remove(jobId);
+        synchronized (jobs) {
+            removeJob(jobId);
+        }
         endJob(jobId, JobState.EXPIRED_WAITING, reason, screenOutput);
     }
 
@@ -805,24 +790,52 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
     }
 
     /**
+     * Forget a job
+     *
+     * If the job held slots, i.e. it was scheduled or running, the waiting jobs
+     * get a turn. Release the job in the job scheduler before this. The caller
+     * holds the jobs lock.
+     */
+    private SchedulerJob removeJob(IdPair idPair) {
+
+        SchedulerJob removedJob = jobs.remove(idPair);
+
+        if (removedJob != null && !removedJob.isNew()) {
+            rescheduleNewJobs();
+        }
+
+        return removedJob;
+    }
+
+    /**
      * Try to schedule all waiting jobs, oldest first
      *
      * The oldest jobs are tried first although the previous failed attempts have
      * most likely already reset the timestamp.
      *
-     * Call this whenever a job stops holding slots: it finished, was cancelled or
-     * was lost. The caller holds the jobs lock.
+     * Called by removeJob(). The caller holds the jobs lock. A scheduling attempt
+     * can fail and expire the job, which calls this again: that call returns right
+     * away, because the running pass tries the remaining jobs anyway.
      */
     private void rescheduleNewJobs() {
 
+        if (rescheduling) {
+            return;
+        }
+
         List<Entry<IdPair, SchedulerJob>> newJobs = jobs.getNewJobs().entrySet().stream()
-                .sorted((e1, e2) -> e1.getValue().getNewTimestamp().compareTo(e2.getValue().getNewTimestamp()))
+                .sorted(Entry.comparingByValue(Comparator.comparing(SchedulerJob::getNewTimestamp)))
                 .collect(Collectors.toList());
 
         if (newJobs.size() > 0) {
             logger.info("rescheduling " + newJobs.size() + " waiting jobs");
-            for (Entry<IdPair, SchedulerJob> job : newJobs) {
-                schedule(job.getKey(), job.getValue());
+            rescheduling = true;
+            try {
+                for (Entry<IdPair, SchedulerJob> job : newJobs) {
+                    schedule(job.getKey(), job.getValue());
+                }
+            } finally {
+                rescheduling = false;
             }
         }
     }
