@@ -124,7 +124,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         logger.info("remove job if heartbeat is lost for " + heartbeatLostTimeout + " seconds");
         logger.info("max scheduled and running slots: " + maxScheduledAndRunningSlotsPerUser);
         logger.info("max slots in queue per user: " + maxNewSlotsPerUser);
-        logger.info("a scheduled job is put back in the queue if it hasn't started in "
+        logger.info("a scheduled job is put back in the queue if the job scheduler hasn't accepted it in "
                 + waitTimeout * SCHEDULED_TIMEOUT_FACTOR + " seconds");
 
         this.serviceLocator = new ServiceLocatorClient(config);
