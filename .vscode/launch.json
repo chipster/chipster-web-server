@@ -194,13 +194,6 @@
     },
     {
       "type": "java",
-      "name": "RestCompServer",
-      "request": "launch",
-      "mainClass": "fi.csc.chipster.comp.RestCompServer",
-      "projectName": "chipster-web-server"
-    },
-    {
-      "type": "java",
       "name": "SingleShotComp",
       "request": "launch",
       "mainClass": "fi.csc.chipster.comp.SingleShotComp",

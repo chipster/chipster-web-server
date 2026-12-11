@@ -180,12 +180,6 @@ public class AuthTokens {
         // throws if fails
         UserToken validToken = validateUserToken(token);
 
-        // debug logging?
-        if (validToken.getUsername().equals("comp")) {
-            logger.info("REFRESH " + validToken.getValidUntil() + " "
-                    + getUserTokenNextExpiration(validToken.getCreated(), validToken.getRoles()));
-        }
-
         return createUserToken(validToken.getUsername(), validToken.getRoles(), validToken.getCreated(), name);
     }
 

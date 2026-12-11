@@ -321,8 +321,8 @@ public class SessionJobResource {
      * 
      * This check may not be strictly needed now when only BashJobScheduler is used.
      * It uses SessionTokens which effectively prevents the use of datasets from
-     * other sessions. Nevertheless, let's keep this check here at least as long the
-     * RestCompServer remains in the code base.
+     * other sessions. Nevertheless, let's keep this check here as a second line of
+     * defence.
      * 
      * @param session    All datasets in this session are assumed to be ok
      * @param requestJob Job to test

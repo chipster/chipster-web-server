@@ -13,7 +13,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import fi.csc.chipster.rest.RestUtils;
-import fi.csc.chipster.scheduler.offer.JobCommand;
 import fi.csc.chipster.sessiondb.model.Input;
 import fi.csc.chipster.sessiondb.model.Job;
 import fi.csc.chipster.sessiondb.model.MetadataFile;
@@ -21,13 +20,11 @@ import fi.csc.chipster.sessiondb.model.Parameter;
 
 public class RestJobMessage implements GenericJobMessage {
 
-    private final JobCommand jobCommand;
     private final Job job;
 
     private static final Logger logger = LogManager.getLogger();
 
-    public RestJobMessage(JobCommand jobCommand, Job job) {
-        this.jobCommand = jobCommand;
+    public RestJobMessage(Job job) {
         this.job = job;
     }
 
@@ -154,13 +151,9 @@ public class RestJobMessage implements GenericJobMessage {
         return null;
     }
 
-    public JobCommand getJobCommand() {
-        return jobCommand;
-    }
-
     @Override
     public UUID getSessionId() {
-        return jobCommand.getSessionId();
+        return job.getSessionId();
     }
 
     @Override
