@@ -519,6 +519,11 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
         if (removedJob != null) {
             this.bashJobScheduler.cancelJob(jobIdPair);
+
+            // the cancelled job may have held the slots that a waiting job needs
+            synchronized (jobs) {
+                rescheduleNewJobs();
+            }
         }
     }
 
@@ -570,6 +575,8 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             // unexpected has happened for the
             // comp and the job is lost
 
+            boolean lostJobs = false;
+
             for (IdPair jobIdPair : jobs.getRunningJobs().keySet()) {
                 Instant lastHeartbeat = this.bashJobScheduler.getLastHeartbeat(jobIdPair);
 
@@ -606,7 +613,13 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                     // try to clean-up in any case
                     this.bashJobScheduler.removeFinishedJob(jobIdPair);
                     expire(jobIdPair, expirationMessage, compLog);
+                    lostJobs = true;
                 }
+            }
+
+            // the lost jobs may have held the slots that a waiting job needs
+            if (lostJobs) {
+                rescheduleNewJobs();
             }
         }
 
@@ -797,7 +810,8 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
      * The oldest jobs are tried first although the previous failed attempts have
      * most likely already reset the timestamp.
      *
-     * The caller holds the jobs lock.
+     * Call this whenever a job stops holding slots: it finished, was cancelled or
+     * was lost. The caller holds the jobs lock.
      */
     private void rescheduleNewJobs() {
 
