@@ -20,13 +20,11 @@ import fi.csc.chipster.sessiondb.model.Parameter;
 
 public class RestJobMessage implements GenericJobMessage {
 
-    private final UUID sessionId;
     private final Job job;
 
     private static final Logger logger = LogManager.getLogger();
 
-    public RestJobMessage(UUID sessionId, Job job) {
-        this.sessionId = sessionId;
+    public RestJobMessage(Job job) {
         this.job = job;
     }
 
@@ -155,7 +153,7 @@ public class RestJobMessage implements GenericJobMessage {
 
     @Override
     public UUID getSessionId() {
-        return sessionId;
+        return job.getSessionId();
     }
 
     @Override

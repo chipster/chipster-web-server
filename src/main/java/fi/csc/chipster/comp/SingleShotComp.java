@@ -261,8 +261,8 @@ public class SingleShotComp
         }
 
         try {
-            UUID sessionId = jobMessage.getSessionId();
-            Job dbJob = sessionDbClient.getJob(sessionId, UUID.fromString(jobMessage.getJobId()));
+            Job job = jobMessage.getJob();
+            Job dbJob = sessionDbClient.getJob(job.getSessionId(), job.getJobId());
 
             dbJob.setStartTime(result.getStartTime());
             dbJob.setEndTime(result.getEndTime());
@@ -318,7 +318,7 @@ public class SingleShotComp
                 dbJob.setStorageLimit(this.storageLimit);
             }
 
-            sessionDbClient.updateJob(sessionId, dbJob);
+            sessionDbClient.updateJob(job.getSessionId(), dbJob);
 
             logger.info("result message sent (" + result.getJobId() + " " + result.getState() + ")");
 
@@ -423,7 +423,7 @@ public class SingleShotComp
 
         // get factory from runtime and create the job instance
         CompJob compJob;
-        RestJobMessage jobMessage = new RestJobMessage(sessionId, dbJob);
+        RestJobMessage jobMessage = new RestJobMessage(dbJob);
 
         try {
             JobFactory jobFactory = RuntimeRepository.getJobFactory(runtime, config, this.workDir, toolId);
