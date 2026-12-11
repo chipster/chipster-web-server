@@ -34,6 +34,8 @@ public class SessionResourceTest {
     private static SessionDbClient authFailClient;
     private static SessionDbClient noAuthClient;
     private static SessionDbClient sessionWorkerClient;
+    private static SessionDbClient webServerClient;
+    private static SessionDbClient jobHistoryClient;
     private static SessionDbClient signatureFailClient;
     private static SessionDbClient unsignedTokenClient;
 
@@ -62,6 +64,10 @@ public class SessionResourceTest {
         authFailClient = new SessionDbClient(launcher.getServiceLocator(), launcher.getUser1Credentials(), Role.CLIENT);
         noAuthClient = new SessionDbClient(launcher.getServiceLocator(), null, Role.CLIENT);
         sessionWorkerClient = new SessionDbClient(launcher.getServiceLocator(), launcher.getSessionWorkerToken(),
+                Role.CLIENT);
+        webServerClient = new SessionDbClient(launcher.getServiceLocator(), launcher.getWebServerToken(),
+                Role.CLIENT);
+        jobHistoryClient = new SessionDbClient(launcher.getServiceLocator(), launcher.getJobHistoryToken(),
                 Role.CLIENT);
     }
 
@@ -109,9 +115,13 @@ public class SessionResourceTest {
         assertEquals(getSession1.getAccessed(), user1Client.getSession(sessionId1, true).getAccessed());
         // check that user2Client works, other tests rely on it
         assertEquals(true, user2Client.getSession(sessionId2) != null);
-        // servers can read any session
+        // these servers can read any session
         assertEquals(true, schedulerClient.getSession(sessionId1) != null);
         assertEquals(true, sessionWorkerClient.getSession(sessionId1) != null);
+        assertEquals(true, jobHistoryClient.getSession(sessionId1) != null);
+
+        // other services can't
+        testGetSession(403, sessionId1, webServerClient);
 
         // wrong user
         testGetSession(403, sessionId2, user1Client);
@@ -271,7 +281,7 @@ public class SessionResourceTest {
         user1Client.updateSession(session1);
         assertEquals("new name", user1Client.getSession(sessionId1).getName());
 
-        // servers can modify any session
+        // these servers can modify any session
         session1.setName("new name2");
         schedulerClient.updateSession(session1);
         assertEquals("new name2", user1Client.getSession(sessionId1).getName());
@@ -279,6 +289,10 @@ public class SessionResourceTest {
         session1.setName("new name3");
         sessionWorkerClient.updateSession(session1);
         assertEquals("new name3", user1Client.getSession(sessionId1).getName());
+
+        // job-history has read-only access, other services none
+        testUpdateSession(403, session1, jobHistoryClient);
+        testUpdateSession(403, session1, webServerClient);
 
         // wrong user
         testUpdateSession(403, session1, user2Client);

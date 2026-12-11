@@ -66,7 +66,8 @@ public class SessionDatasetResource {
     // CRUD
     @GET
     @Path("{id}")
-    @RolesAllowed({ Role.CLIENT, Role.SERVER, Role.SESSION_TOKEN, Role.DATASET_TOKEN })
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.JOB_HISTORY, Role.FILE_BROKER, Role.SESSION_WORKER,
+            Role.SESSION_TOKEN, Role.DATASET_TOKEN })
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
     public Response get(@PathParam("id") UUID datasetId, @QueryParam(QUERY_PARAM_READ_WRITE) boolean requireReadWrite,
@@ -90,7 +91,8 @@ public class SessionDatasetResource {
     }
 
     @GET
-    @RolesAllowed({ Role.CLIENT, Role.SERVER, Role.SESSION_TOKEN, Role.DATASET_TOKEN })
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.JOB_HISTORY, Role.FILE_BROKER, Role.SESSION_WORKER,
+            Role.SESSION_TOKEN, Role.DATASET_TOKEN })
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
     public Response getAll(@Context SecurityContext sc) {
@@ -106,7 +108,8 @@ public class SessionDatasetResource {
 
     @POST
     @Path(RestUtils.PATH_ARRAY)
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
@@ -119,7 +122,8 @@ public class SessionDatasetResource {
     }
 
     @POST
-    @RolesAllowed({ Role.CLIENT, Role.SERVER, Role.SESSION_TOKEN }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER, Role.SESSION_TOKEN })
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
@@ -171,7 +175,8 @@ public class SessionDatasetResource {
 
     @PUT
     @Path(RestUtils.PATH_ARRAY)
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Consumes(MediaType.APPLICATION_JSON)
     @Transaction
     public Response putArray(Dataset[] requestDatasets, @PathParam("id") UUID datasetId, @Context SecurityContext sc) {
@@ -180,7 +185,8 @@ public class SessionDatasetResource {
     }
 
     @PUT
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Path("{id}")
     @Consumes(MediaType.APPLICATION_JSON)
     @Transaction
@@ -254,7 +260,8 @@ public class SessionDatasetResource {
      * @return
      */
     @DELETE
-    @RolesAllowed({ Role.CLIENT, Role.SERVER, Role.SESSION_TOKEN }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER, Role.SESSION_TOKEN })
     @Path("{id}")
     @Transaction
     public Response delete(@PathParam("id") UUID datasetId, @Context SecurityContext sc) {
