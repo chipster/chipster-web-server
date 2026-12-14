@@ -76,7 +76,7 @@ public class NewsApiUnitTest {
         api.newsInDb.add(news());
 
         api.getAllCached();
-        // like create(), update() and delete() after their database write
+        // like create(), update() and delete() after their transaction
         api.newsInDb.add(news());
         api.clearCache();
 

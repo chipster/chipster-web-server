@@ -14,6 +14,7 @@ import jakarta.persistence.criteria.Root;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.hibernate.SessionEventListener;
 
 import fi.csc.chipster.rest.hibernate.HibernateUtil;
 import fi.csc.chipster.sessiondb.SessionDbTopicConfig;
@@ -89,14 +90,27 @@ public class NewsApi {
 
     /**
      * Forget the cached news, so that the next request reads the database
-     * 
-     * The writes call this before the transaction of their request commits (in
-     * HibernateResponseFilter), so a read that happens to run in between can
-     * cache the old list for one more CACHE_MAX_AGE_MS. The writer's own next
-     * request comes after the commit and sees the change.
      */
     protected synchronized void clearCache() {
         this.cache = null;
+    }
+
+    /**
+     * Forget the cached news when the transaction of the current request has
+     * completed
+     * 
+     * The writes commit in HibernateResponseFilter, after the resource method has
+     * returned. Clearing the cache only then makes sure that nothing reads the
+     * old list into the cache in between, and the writer's own next request,
+     * which comes after the response, sees the change.
+     */
+    private void clearCacheAfterTransaction() {
+        hibernate.session().addEventListeners(new SessionEventListener() {
+            @Override
+            public void transactionCompletion(boolean successful) {
+                clearCache();
+            }
+        });
     }
 
     /**
@@ -132,7 +146,7 @@ public class NewsApi {
     public void create(News news) {
 
         HibernateUtil.persist(news, hibernate.session());
-        clearCache();
+        clearCacheAfterTransaction();
 
         SessionEvent event = new SessionEvent(null, ResourceType.NEWS, news.getNewsId(), EventType.CREATE, null);
         sessionDbApi.publishAllTopics(event, hibernate.session(), this.topicsToSkip);
@@ -141,7 +155,7 @@ public class NewsApi {
     public void update(News news) {
 
         HibernateUtil.update(news, news.getNewsId(), hibernate.session());
-        clearCache();
+        clearCacheAfterTransaction();
 
         SessionEvent event = new SessionEvent(null, ResourceType.NEWS, news.getNewsId(), EventType.UPDATE, null);
         sessionDbApi.publishAllTopics(event, hibernate.session(), this.topicsToSkip);
@@ -169,7 +183,7 @@ public class NewsApi {
         News dbNews = getNews(id);
 
         HibernateUtil.delete(dbNews, id, hibernate.session());
-        clearCache();
+        clearCacheAfterTransaction();
 
         SessionEvent event = new SessionEvent(null, ResourceType.NEWS, id, EventType.DELETE, null);
         sessionDbApi.publishAllTopics(event, hibernate.session(), this.topicsToSkip);
