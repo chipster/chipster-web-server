@@ -340,6 +340,14 @@ public class BashJobScheduler implements JobScheduler {
 
                 this.updateDbJob(idPair, JobState.SCHEDULED, "job scheduled", limits, allowedStates);
 
+            } catch (IllegalStateException e) {
+                // the job isn't NEW or WAITING in the session-db any more, e.g. it was cancelled
+                logger.warn("job " + idPair + " can't be scheduled: " + e.getMessage() + ", forget it");
+                synchronized (jobs) {
+                    jobs.remove(idPair);
+                }
+                this.scheduler.forget(idPair);
+                return;
             } catch (RestException e1) {
                 logger.error("failed to change job state to SCHEDULED " + idPair, e1);
                 synchronized (jobs) {
@@ -395,6 +403,11 @@ public class BashJobScheduler implements JobScheduler {
                 this.updateDbJob(idPair, JobState.WAITING, "server max job count reached, please wait", null,
                         allowedStates);
 
+            } catch (IllegalStateException e) {
+                // the job isn't NEW or WAITING in the session-db any more, e.g. it was cancelled
+                logger.warn("job " + idPair + " can't wait: " + e.getMessage() + ", forget it");
+                this.scheduler.forget(idPair);
+                return;
             } catch (RestException e1) {
                 logger.error("failed to change job state to WAITING " + idPair, e1);
                 synchronized (jobs) {

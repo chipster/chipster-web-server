@@ -88,8 +88,11 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
     private long heartbeatLostTimeout;
 
     private long waitTimeout;
-    /** Set while rescheduleNewJobs() runs, see there */
-    private boolean rescheduling = false;
+    /**
+     * Set under the jobs lock when a job that held slots left the scheduler, see
+     * removeJob(). The job timer then runs rescheduleNewJobs().
+     */
+    private boolean rescheduleRequested = false;
 
     /**
      * A scheduled job that the job scheduler hasn't accepted in this many times
@@ -447,6 +450,9 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             }
         }
 
+        // scheduled after releasing the lock, see schedule()
+        SchedulerJob newJob = null;
+
         synchronized (jobs) {
             switch (e.getType()) {
             case CREATE:
@@ -455,10 +461,9 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
                     // when a client adds a new job, try to schedule it immediately
                     logger.info("received a new job " + jobIdPair + ", trying to schedule it");
-                    SchedulerJob jobState = jobs.addNewJob(jobIdPair, job.getCreatedBy(), getSlots(job, tool),
+                    newJob = jobs.addNewJob(jobIdPair, job.getCreatedBy(), getSlots(job, tool),
                             getStorage(job, tool),
                             tool, runtime);
-                    schedule(jobIdPair, jobState);
 
                     break;
                 default:
@@ -505,6 +510,10 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                 break;
             }
         }
+
+        if (newJob != null) {
+            schedule(jobIdPair, newJob);
+        }
     }
 
     private void cancelJob(IdPair jobIdPair) {
@@ -523,9 +532,12 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
     }
 
     /**
-     * Timer for checking the timeouts
+     * Timer for checking the timeouts, and for giving the waiting jobs a turn
+     * when a job has left the scheduler
      */
     private void handleJobTimer() {
+
+        boolean reschedule = false;
 
         synchronized (jobs) {
 
@@ -608,17 +620,39 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                     expire(jobIdPair, expirationMessage, compLog);
                 }
             }
+
+            reschedule = rescheduleRequested;
+            rescheduleRequested = false;
+        }
+
+        // without the lock, see rescheduleNewJobs()
+        if (reschedule) {
+            rescheduleNewJobs();
         }
 
         // logger.info(RestUtils.asJson(this.getStatus(), false));
     }
 
+    /**
+     * Schedule a waiting job, or keep it in the queue if the user's slots are full
+     *
+     * The jobs lock is held only for the slot counts: the session-db updates and
+     * the job scheduler are called without it, so that the events and the job
+     * timer aren't blocked meanwhile. The callers don't hold the lock either,
+     * except getStateFromDb() at startup. The job may have left the scheduler
+     * since the caller found it, e.g. cancelled, then there's nothing to do.
+     */
     private void schedule(IdPair idPair, SchedulerJob jobState) {
 
         boolean perUserSlotsReached = false;
         boolean perUserStorageReached = false;
 
         synchronized (jobs) {
+
+            if (jobs.get(idPair) != jobState || !jobState.isNew()) {
+                logger.info("job " + idPair + " isn't waiting any more, don't schedule it");
+                return;
+            }
 
             int userNewCount = jobs.getNewSlots(jobState.getUserId());
             int userScheduledCount = jobs.getScheduledSlots(jobState.getUserId());
@@ -694,7 +728,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
         if (perUserSlotsReached || perUserStorageReached) {
 
-            // update job after releasing the this.jobs lock
+            // the lock is released, update the job in the session-db
             HashSet<JobState> allowedStates = new HashSet<>() {
                 {
                     add(JobState.NEW);
@@ -711,7 +745,12 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
                 this.bashJobScheduler.updateDbJob(idPair, JobState.WAITING, stateDetail, null, allowedStates);
 
-            } catch (IllegalStateException | RestException e) {
+            } catch (IllegalStateException e) {
+                // the job isn't NEW or WAITING in the session-db any more, e.g. it was cancelled
+                logger.warn("job " + idPair + " can't wait: " + e.getMessage() + ", forget it");
+                forget(idPair);
+                return;
+            } catch (RestException e) {
                 logger.error("failed to update job " + idPair.toString(), e);
                 return;
             }
@@ -800,15 +839,16 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
      * Forget a job
      *
      * If the job held slots, i.e. it was scheduled or running, the waiting jobs
-     * get a turn. Release the job in the job scheduler before this. The caller
-     * holds the jobs lock.
+     * get a turn: the job timer runs rescheduleNewJobs() on its next round.
+     * Release the job in the job scheduler before this. The caller holds the jobs
+     * lock.
      */
     private SchedulerJob removeJob(IdPair idPair) {
 
         SchedulerJob removedJob = jobs.remove(idPair);
 
         if (removedJob != null && !removedJob.isNew()) {
-            rescheduleNewJobs();
+            rescheduleRequested = true;
         }
 
         return removedJob;
@@ -817,30 +857,38 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
     /**
      * Try to schedule all waiting jobs, oldest first
      *
-     * Called by removeJob(). The caller holds the jobs lock. A scheduling attempt
-     * can fail and expire the job, which calls this again: that call returns right
-     * away, because the running pass tries the remaining jobs anyway.
+     * Called by the job timer without the jobs lock, which is held only for
+     * collecting the jobs: the session-db calls of the attempts mustn't block the
+     * events and the timer, and a job cancelled meanwhile is skipped by schedule().
+     * An attempt that fails expires its job, which requests another pass, and one
+     * that throws doesn't stop the others.
      */
     private void rescheduleNewJobs() {
 
-        if (rescheduling) {
-            return;
-        }
+        List<Entry<IdPair, SchedulerJob>> newJobs;
 
-        List<Entry<IdPair, SchedulerJob>> newJobs = jobs.getNewJobs().entrySet().stream()
-                .sorted(Entry.comparingByValue(Comparator.comparing(SchedulerJob::getNewTimestamp)))
-                .collect(Collectors.toList());
+        synchronized (jobs) {
+            newJobs = jobs.getNewJobs().entrySet().stream()
+                    .sorted(Entry.comparingByValue(Comparator.comparing(SchedulerJob::getNewTimestamp)))
+                    .collect(Collectors.toList());
+        }
 
         if (newJobs.size() > 0) {
             logger.info("rescheduling " + newJobs.size() + " waiting jobs");
-            rescheduling = true;
-            try {
-                for (Entry<IdPair, SchedulerJob> job : newJobs) {
+            for (Entry<IdPair, SchedulerJob> job : newJobs) {
+                try {
                     schedule(job.getKey(), job.getValue());
+                } catch (RuntimeException e) {
+                    logger.error("failed to reschedule job " + job.getKey(), e);
                 }
-            } finally {
-                rescheduling = false;
             }
+        }
+    }
+
+    @Override
+    public void forget(IdPair idPair) {
+        synchronized (jobs) {
+            removeJob(idPair);
         }
     }
 
