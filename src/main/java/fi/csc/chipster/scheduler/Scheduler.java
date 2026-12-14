@@ -137,10 +137,12 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         this.toolbox = new ToolboxClientComp(toolboxUrl);
 
         this.sessionDbClient = new SessionDbClient(serviceLocator, authService.getCredentials(), Role.SERVER);
-        this.sessionDbClient.subscribe(SessionDbTopicConfig.ALL_JOBS_TOPIC, this, "scheduler-job-listener");
 
         logger.info("start " + BashJobScheduler.class.getSimpleName());
         this.bashJobScheduler = new BashJobScheduler(this, this.sessionDbClient, this.serviceLocator, config);
+
+        // the job events need the job scheduler
+        this.sessionDbClient.subscribe(SessionDbTopicConfig.ALL_JOBS_TOPIC, this, "scheduler-job-listener");
 
         if (this.getJobsFromDb) {
             logger.info("getting unfinished jobs from the session-db");
@@ -512,6 +514,8 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             logger.info("cancel job " + jobIdPair);
 
             if (jobs.get(jobIdPair) != null) {
+                // frees the slots right away, although the pod is deleted in the background:
+                // a waiting job can get its pod while the cancelled one is still terminating
                 this.bashJobScheduler.cancelJob(jobIdPair);
                 removeJob(jobIdPair);
             }
@@ -776,13 +780,16 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
     public Map<String, Object> getStatus() {
         HashMap<String, Object> status = new HashMap<>();
-        status.put("newJobCount", jobs.getNewJobs().size());
-        status.put("runningJobCount", jobs.getRunningJobs().size());
-        status.put("scheduledJobCount", jobs.getScheduledJobs().size());
 
-        status.put("newSlotCount", SchedulerJobs.getSlots(jobs.getNewJobs().values()));
-        status.put("runningSlotCount", SchedulerJobs.getSlots(jobs.getRunningJobs().values()));
-        status.put("scheduledSlotCount", SchedulerJobs.getSlots(jobs.getScheduledJobs().values()));
+        synchronized (jobs) {
+            status.put("newJobCount", jobs.getNewJobs().size());
+            status.put("runningJobCount", jobs.getRunningJobs().size());
+            status.put("scheduledJobCount", jobs.getScheduledJobs().size());
+
+            status.put("newSlotCount", SchedulerJobs.getSlots(jobs.getNewJobs().values()));
+            status.put("runningSlotCount", SchedulerJobs.getSlots(jobs.getRunningJobs().values()));
+            status.put("scheduledSlotCount", SchedulerJobs.getSlots(jobs.getScheduledJobs().values()));
+        }
 
         status.putAll(this.bashJobScheduler.getStatus());
 
@@ -809,9 +816,6 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
     /**
      * Try to schedule all waiting jobs, oldest first
-     *
-     * The oldest jobs are tried first although the previous failed attempts have
-     * most likely already reset the timestamp.
      *
      * Called by removeJob(). The caller holds the jobs lock. A scheduling attempt
      * can fail and expire the job, which calls this again: that call returns right
