@@ -19,7 +19,11 @@ import jakarta.ws.rs.core.MediaType;
 public class NewsResource {
 
     public static final String PATH_NEWS = "news";
-    public static final String UUID_REGEX = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+    private static final String UUID_REGEX = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+    /**
+     * The paths of the two GETs, for TokenRequestFilter: news and news/{id}
+     */
+    public static final String PUBLIC_PATH_REGEX = PATH_NEWS + "(/" + UUID_REGEX + ")?";
 
     @SuppressWarnings("unused")
     private static Logger logger = LogManager.getLogger();
@@ -30,15 +34,15 @@ public class NewsResource {
     }
 
     /*
-     * Both GETs serve the news from the cache in NewsApi and have no @Transaction:
-     * the news can be read without logging in, and the cache keeps those requests
-     * away from the database. NewsApi reads the database in its own transaction
-     * when the cache has expired.
+     * Both GETs can be called without a token: SessionDb allows PUBLIC_PATH_REGEX
+     * in TokenRequestFilter, and the methods allow Role.UNAUTHENTICATED. They
+     * serve the news from the cache in NewsApi and have no @Transaction, so that
+     * those requests don't reach the database. NewsApi reads the database in its
+     * own transaction when the cache has expired.
      */
 
     @GET
     @Path("{id}")
-    // also without a token, which SessionDb allows for these paths in TokenRequestFilter
     @RolesAllowed({ Role.CLIENT, Role.UNAUTHENTICATED })
     @Produces(MediaType.APPLICATION_JSON)
     public News get(@PathParam("id") UUID newsId) {
@@ -47,7 +51,6 @@ public class NewsResource {
     }
 
     @GET
-    // also without a token, which SessionDb allows for these paths in TokenRequestFilter
     @RolesAllowed({ Role.CLIENT, Role.UNAUTHENTICATED })
     @Produces(MediaType.APPLICATION_JSON)
     public List<News> getAll() {

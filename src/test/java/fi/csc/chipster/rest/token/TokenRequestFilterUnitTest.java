@@ -18,8 +18,7 @@ public class TokenRequestFilterUnitTest {
     private static TokenRequestFilter newsFilter() {
         // the auth client is needed only for checking tokens
         TokenRequestFilter filter = new TokenRequestFilter(null);
-        filter.addUnauthenticatedGetPath(NewsResource.PATH_NEWS);
-        filter.addUnauthenticatedGetPath(NewsResource.PATH_NEWS + "/" + NewsResource.UUID_REGEX);
+        filter.addUnauthenticatedGetPath(NewsResource.PUBLIC_PATH_REGEX);
         return filter;
     }
 

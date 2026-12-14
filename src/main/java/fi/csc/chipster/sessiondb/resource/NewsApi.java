@@ -54,7 +54,7 @@ public class NewsApi {
     }
 
     private final long cacheMaxAgeNanos;
-    private volatile CachedNews cache;
+    private CachedNews cache;
 
     public NewsApi(HibernateUtil hibernate, SessionDbApi sessionDbApi) {
         this(hibernate, sessionDbApi, CACHE_MAX_AGE_MS);
@@ -74,28 +74,17 @@ public class NewsApi {
      * 
      * Reads the database in a transaction of its own when the cache has expired,
      * so the caller must not have one, i.e. no @Transaction on the resource
-     * method. The list is unmodifiable, because it's shared by all requests.
+     * method. Synchronized, so that a burst of requests at the expiry runs one
+     * query and the rest get its result. The list is unmodifiable, because it's
+     * shared by all requests.
      */
-    public List<News> getAllCached() {
+    public synchronized List<News> getAllCached() {
 
-        CachedNews current = this.cache;
-
-        if (isExpired(current)) {
-            // only one thread loads, the others wait for it and get its result
-            synchronized (this) {
-                current = this.cache;
-                if (isExpired(current)) {
-                    current = new CachedNews(Collections.unmodifiableList(loadAll()), System.nanoTime());
-                    this.cache = current;
-                }
-            }
+        if (this.cache == null || System.nanoTime() - this.cache.createdNanos() >= this.cacheMaxAgeNanos) {
+            this.cache = new CachedNews(Collections.unmodifiableList(loadAll()), System.nanoTime());
         }
 
-        return current.news();
-    }
-
-    private boolean isExpired(CachedNews cached) {
-        return cached == null || System.nanoTime() - cached.createdNanos() >= this.cacheMaxAgeNanos;
+        return this.cache.news();
     }
 
     /**
@@ -106,7 +95,7 @@ public class NewsApi {
      * cache the old list for one more CACHE_MAX_AGE_MS. The writer's own next
      * request comes after the commit and sees the change.
      */
-    protected void clearCache() {
+    protected synchronized void clearCache() {
         this.cache = null;
     }
 
@@ -126,25 +115,16 @@ public class NewsApi {
      */
     protected List<News> loadAll() {
 
-        List<News> newsList = this.hibernate.runInTransaction(hibernateSession -> getAll());
+        List<News> newsList = this.hibernate.runInTransaction(hibernateSession -> {
+            CriteriaQuery<News> c = hibernateSession.getCriteriaBuilder().createQuery(News.class);
+            c.from(News.class);
+            return hibernateSession.createQuery(c).getResultList();
+        });
 
         if (newsList == null) {
             // runInTransaction() has logged the exception
             throw new InternalServerErrorException("reading the news failed");
         }
-
-        return newsList;
-    }
-
-    /**
-     * All news from the database in the transaction of the current request
-     */
-    public List<News> getAll() {
-
-        CriteriaBuilder cb = hibernate.session().getCriteriaBuilder();
-        CriteriaQuery<News> c = cb.createQuery(News.class);
-        c.from(News.class);
-        List<News> newsList = hibernate.getEntityManager().createQuery(c).getResultList();
 
         return newsList;
     }

@@ -36,11 +36,17 @@ import jakarta.ws.rs.HttpMethod;
  *
  * The admin API runs in its own server, whose filter lets requests without a
  * token through to every path for the health checks, so there @RolesAllowed is
- * the only check. SessionDbAdminResource is included.
+ * the only check. SessionDbAdminResource is included, with the endpoints it
+ * inherits from AdminResource.
  */
 public class SessionDbRolesAllowedUnitTest {
 
     private static final String PACKAGE = SessionResource.class.getPackageName();
+
+    /**
+     * The health check of the admin servers, open on purpose
+     */
+    private static final Set<String> OPEN = Set.of("AdminResource.getAlive");
 
     @Test
     public void everyEndpointHasRolesAllowed() throws Exception {
@@ -51,19 +57,23 @@ public class SessionDbRolesAllowedUnitTest {
         Set<String> missing = endpoints.stream()
                 .filter(m -> getRoles(m) == null)
                 .map(m -> name(m))
+                .filter(name -> !OPEN.contains(name))
                 .collect(Collectors.toCollection(TreeSet::new));
 
-        assertEquals(Collections.emptySet(), missing, "endpoints without @RolesAllowed");
+        assertEquals(Set.of(), missing, "endpoints without @RolesAllowed");
     }
 
     @Test
     public void onlyNewsAllowsUnauthenticated() throws Exception {
         Set<String> unauthenticated = getEndpoints().stream()
-                .filter(m -> getRoles(m) != null && getRoles(m).contains(Role.UNAUTHENTICATED))
+                .filter(m -> {
+                    List<String> roles = getRoles(m);
+                    return roles != null && roles.contains(Role.UNAUTHENTICATED);
+                })
                 .map(m -> name(m))
                 .collect(Collectors.toCollection(TreeSet::new));
 
-        assertEquals(new TreeSet<>(Set.of("NewsResource.get", "NewsResource.getAll")), unauthenticated);
+        assertEquals(Set.of("NewsResource.get", "NewsResource.getAll"), unauthenticated);
     }
 
     /**
@@ -98,7 +108,8 @@ public class SessionDbRolesAllowedUnitTest {
     private static List<Method> getEndpoints() throws IOException, URISyntaxException, ClassNotFoundException {
         List<Method> endpoints = new ArrayList<>();
         for (Class<?> cls : getClasses()) {
-            for (Method method : cls.getDeclaredMethods()) {
+            // getMethods() has the inherited endpoints too
+            for (Method method : cls.getMethods()) {
                 if (isEndpoint(method)) {
                     endpoints.add(method);
                 }
