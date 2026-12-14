@@ -34,14 +34,13 @@ import jakarta.ws.rs.HttpMethod;
  * keeps the second check in place: an endpoint without @RolesAllowed would
  * be open to every logged-in user and token type.
  *
- * The admin API runs in its own server with its own filter, so
- * SessionDbAdminResource isn't checked here.
+ * The admin API runs in its own server, whose filter lets requests without a
+ * token through to every path for the health checks, so there @RolesAllowed is
+ * the only check. SessionDbAdminResource is included.
  */
 public class SessionDbRolesAllowedUnitTest {
 
     private static final String PACKAGE = SessionResource.class.getPackageName();
-
-    private static final Set<Class<?>> EXCLUDED = Set.of(SessionDbAdminResource.class);
 
     @Test
     public void everyEndpointHasRolesAllowed() throws Exception {
@@ -84,10 +83,8 @@ public class SessionDbRolesAllowedUnitTest {
         if (method.isAnnotationPresent(PermitAll.class)) {
             return null;
         }
+        // Jersey ignores @DenyAll on a class, so it doesn't close the endpoint
         Class<?> cls = method.getDeclaringClass();
-        if (cls.isAnnotationPresent(DenyAll.class)) {
-            return List.of();
-        }
         if (cls.isAnnotationPresent(RolesAllowed.class)) {
             return Arrays.asList(cls.getAnnotation(RolesAllowed.class).value());
         }
@@ -101,9 +98,6 @@ public class SessionDbRolesAllowedUnitTest {
     private static List<Method> getEndpoints() throws IOException, URISyntaxException, ClassNotFoundException {
         List<Method> endpoints = new ArrayList<>();
         for (Class<?> cls : getClasses()) {
-            if (EXCLUDED.contains(cls)) {
-                continue;
-            }
             for (Method method : cls.getDeclaredMethods()) {
                 if (isEndpoint(method)) {
                     endpoints.add(method);
