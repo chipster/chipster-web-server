@@ -31,8 +31,8 @@ public class NewsApi {
     /**
      * How long the news are served from memory before they are read from the
      * database again. The news can be read without logging in, so the cache keeps
-     * the anonymous requests away from the database. This is also the delay
-     * before an edit is visible, because the writes don't clear the cache.
+     * the anonymous requests away from the database. The writes clear the cache,
+     * so an edit is visible as soon as its request has returned.
      */
     public static final long CACHE_MAX_AGE_MS = 1000;
 
@@ -99,6 +99,18 @@ public class NewsApi {
     }
 
     /**
+     * Forget the cached news, so that the next request reads the database
+     * 
+     * The writes call this before the transaction of their request commits (in
+     * HibernateResponseFilter), so a read that happens to run in between can
+     * cache the old list for one more CACHE_MAX_AGE_MS. The writer's own next
+     * request comes after the commit and sees the change.
+     */
+    protected void clearCache() {
+        this.cache = null;
+    }
+
+    /**
      * One news item from the same cache as getAllCached()
      */
     public News getNewsCached(UUID newsId) {
@@ -140,6 +152,7 @@ public class NewsApi {
     public void create(News news) {
 
         HibernateUtil.persist(news, hibernate.session());
+        clearCache();
 
         SessionEvent event = new SessionEvent(null, ResourceType.NEWS, news.getNewsId(), EventType.CREATE, null);
         sessionDbApi.publishAllTopics(event, hibernate.session(), this.topicsToSkip);
@@ -148,6 +161,7 @@ public class NewsApi {
     public void update(News news) {
 
         HibernateUtil.update(news, news.getNewsId(), hibernate.session());
+        clearCache();
 
         SessionEvent event = new SessionEvent(null, ResourceType.NEWS, news.getNewsId(), EventType.UPDATE, null);
         sessionDbApi.publishAllTopics(event, hibernate.session(), this.topicsToSkip);
@@ -175,6 +189,7 @@ public class NewsApi {
         News dbNews = getNews(id);
 
         HibernateUtil.delete(dbNews, id, hibernate.session());
+        clearCache();
 
         SessionEvent event = new SessionEvent(null, ResourceType.NEWS, id, EventType.DELETE, null);
         sessionDbApi.publishAllTopics(event, hibernate.session(), this.topicsToSkip);

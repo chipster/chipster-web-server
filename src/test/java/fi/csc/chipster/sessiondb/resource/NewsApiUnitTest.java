@@ -71,6 +71,20 @@ public class NewsApiUnitTest {
     }
 
     @Test
+    public void clearedByWrite() {
+        CountingNewsApi api = new CountingNewsApi(NewsApi.CACHE_MAX_AGE_MS);
+        api.newsInDb.add(news());
+
+        api.getAllCached();
+        // like create(), update() and delete() after their database write
+        api.newsInDb.add(news());
+        api.clearCache();
+
+        assertEquals(2, api.getAllCached().size());
+        assertEquals(2, api.loads);
+    }
+
+    @Test
     public void byId() {
         CountingNewsApi api = new CountingNewsApi(NewsApi.CACHE_MAX_AGE_MS);
         News news = news();
