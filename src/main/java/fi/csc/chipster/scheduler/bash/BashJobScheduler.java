@@ -341,12 +341,13 @@ public class BashJobScheduler implements JobScheduler {
                 this.updateDbJob(idPair, JobState.SCHEDULED, "job scheduled", limits, allowedStates);
 
             } catch (IllegalStateException e) {
-                // the job isn't NEW or WAITING in the session-db any more, e.g. it was cancelled
-                logger.warn("job " + idPair + " can't be scheduled: " + e.getMessage() + ", forget it");
+                // the job isn't NEW or WAITING in the session-db any more, i.e. it was cancelled
+                // and the event is waiting for the scheduler's lock: it will forget the job, so
+                // don't expire it, only release the slots that it would hold here
+                logger.warn("job " + idPair + " can't be scheduled: " + e.getMessage());
                 synchronized (jobs) {
                     jobs.remove(idPair);
                 }
-                this.scheduler.forget(idPair);
                 return;
             } catch (RestException e1) {
                 logger.error("failed to change job state to SCHEDULED " + idPair, e1);
@@ -404,9 +405,8 @@ public class BashJobScheduler implements JobScheduler {
                         allowedStates);
 
             } catch (IllegalStateException e) {
-                // the job isn't NEW or WAITING in the session-db any more, e.g. it was cancelled
-                logger.warn("job " + idPair + " can't wait: " + e.getMessage() + ", forget it");
-                this.scheduler.forget(idPair);
+                // see above, the job holds nothing here
+                logger.warn("job " + idPair + " can't wait: " + e.getMessage());
                 return;
             } catch (RestException e1) {
                 logger.error("failed to change job state to WAITING " + idPair, e1);
