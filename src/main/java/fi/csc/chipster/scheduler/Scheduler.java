@@ -453,6 +453,14 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                 switch (job.getState()) {
                 case NEW:
 
+                    if (jobs.get(jobIdPair) != null) {
+                        // created between the subscription and the query of getStateFromDb(),
+                        // which scheduled it already: scheduling it again would start a second
+                        // pod and fail on the job's state in the session-db
+                        logger.info("received a new job " + jobIdPair + ", but it's known already");
+                        break;
+                    }
+
                     // when a client adds a new job, try to schedule it immediately
                     logger.info("received a new job " + jobIdPair + ", trying to schedule it");
                     SchedulerJob jobState = jobs.addNewJob(jobIdPair, job.getCreatedBy(), getSlots(job, tool),
