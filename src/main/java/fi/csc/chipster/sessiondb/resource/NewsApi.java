@@ -76,8 +76,9 @@ public class NewsApi {
      * Reads the database in a transaction of its own when the cache has expired,
      * so the caller must not have one, i.e. no @Transaction on the resource
      * method. Synchronized, so that a burst of requests at the expiry runs one
-     * query and the rest get its result. The list is unmodifiable, because it's
-     * shared by all requests.
+     * query and the rest get its result. The same lock makes a write's commit
+     * wait for a query that is running, which is fine for a query this small.
+     * The list is unmodifiable, because it's shared by all requests.
      */
     public synchronized List<News> getAllCached() {
 
@@ -103,6 +104,10 @@ public class NewsApi {
      * returned. Clearing the cache only then makes sure that nothing reads the
      * old list into the cache in between, and the writer's own next request,
      * which comes after the response, sees the change.
+     * 
+     * Call this before publishAllTopics(): Hibernate runs the listeners in the
+     * order they were added, so the cache must be cleared before the event
+     * makes the browsers read the news again.
      */
     private void clearCacheAfterTransaction() {
         hibernate.session().addEventListeners(new SessionEventListener() {
