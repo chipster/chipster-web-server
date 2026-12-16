@@ -98,7 +98,8 @@ public class SessionResource {
     // CRUD
     @GET
     @Path("{id}")
-    @RolesAllowed({ Role.CLIENT, Role.SERVER, Role.SESSION_TOKEN })
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.JOB_HISTORY, Role.FILE_BROKER, Role.SESSION_WORKER,
+            Role.SESSION_TOKEN })
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
     public Response get(@PathParam("id") UUID sessionId, @Context SecurityContext sc,
@@ -141,7 +142,8 @@ public class SessionResource {
     }
 
     @GET
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.JOB_HISTORY, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
     public Response getAll(@QueryParam(QUERY_PARAM_USER_ID) String userIdString,
@@ -150,14 +152,11 @@ public class SessionResource {
         String authenticatedUserId = sc.getUserPrincipal().getName();
         List<Session> sessions;
 
-        if (Role.SESSION_WORKER.equals(authenticatedUserId) || Role.FILE_STORAGE.equals(authenticatedUserId)
-                || Role.FILE_BROKER.equals(authenticatedUserId)) {
+        if (Role.SESSION_WORKER.equals(authenticatedUserId)) {
             if (userIdString == null) {
                 throw new ForbiddenException("query parameter " + QUERY_PARAM_USER_ID + " is null");
             }
             // session-worker needs access to support_session_owner's sessions
-            // file-storage needs access to sessions to do the storage check
-            // file-broker needs access to sessions to copy files between file-storages
             sessions = this.getSessions(ruleTable.getRulesOwn(userIdString));
         } else {
             if (userIdString != null) {
@@ -206,7 +205,8 @@ public class SessionResource {
 
     @GET
     @Path(PATH_SHARES)
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.JOB_HISTORY, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
     public Response getShares(@Context SecurityContext sc) {
@@ -237,7 +237,8 @@ public class SessionResource {
     }
 
     @POST
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
@@ -285,7 +286,8 @@ public class SessionResource {
 
     @PUT
     @Path("{id}")
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Consumes(MediaType.APPLICATION_JSON)
     @Transaction
     public Response put(Session requestSession, @PathParam("id") UUID sessionId, @Context SecurityContext sc) {
@@ -315,7 +317,8 @@ public class SessionResource {
 
     @DELETE
     @Path("{id}")
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Transaction
     public Response delete(@PathParam("id") UUID id, @Context SecurityContext sc) {
 
@@ -332,7 +335,8 @@ public class SessionResource {
 
     @GET
     @Path("stats")
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.JOB_HISTORY, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
     public Response getStats(@Context SecurityContext sc) {

@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.math.BigDecimal;
 import java.security.Principal;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -55,17 +54,30 @@ public class RuleTable {
 
     private HibernateUtil hibernate;
 
-    private Config config;
-
-    private Set<String> servicesAccounts;
+    /**
+     * Services that have access to all sessions with their own token
+     * 
+     * scheduler reads and updates jobs, file-broker updates and deletes datasets
+     * when a file is uploaded or the upload fails, and session-worker manages the
+     * rules of support sessions. job-history only reads jobs, so it gets read-only
+     * access. The other services either don't use session-db at all or use the
+     * user's token (type-service and the session import and export of
+     * session-worker), so a leaked password of theirs doesn't give access to the
+     * sessions. The legacy RestCompServer isn't started anywhere.
+     * 
+     * The @RolesAllowed annotations of the session-db resources repeat these lists
+     * on purpose, as defense in depth. This class is the authoritative one.
+     */
+    public static final Set<String> SERVICES_WITH_READ_WRITE_ACCESS = Set.of(Role.SCHEDULER, Role.FILE_BROKER,
+            Role.SESSION_WORKER);
+    public static final Set<String> SERVICES_WITH_READ_ACCESS = Set.of(Role.JOB_HISTORY);
 
     // map appId (chipster/mylly) to example session owner account for that app
     private Map<String, String> restrictSharingToEveryone;
 
     public RuleTable(HibernateUtil hibernate) {
         this.hibernate = hibernate;
-        this.config = new Config();
-        this.servicesAccounts = new HashSet<>(config.getServiceNames());
+        Config config = new Config();
         this.restrictSharingToEveryone = config
                 .getConfigEntries(Config.KEY_SESSION_DB_RESTRICT_SHARING_TO_EVERYONE + "-");
     }
@@ -267,15 +279,12 @@ public class RuleTable {
 
     public Rule getRule(String username, Session session, org.hibernate.Session hibernateSession) {
 
-        /*
-         * Allow access for services
-         * 
-         * This allows all services to access to all sessions. Maybe each resource
-         * method could specify only roles that really need the access? Or does the
-         * RolesAllowed do this in practice already?
-         */
-        if (servicesAccounts.contains(username)) {
+        // allow access for the services that need it, see SERVICES_WITH_READ_WRITE_ACCESS
+        if (SERVICES_WITH_READ_WRITE_ACCESS.contains(username)) {
             return new Rule(username, true, null);
+        }
+        if (SERVICES_WITH_READ_ACCESS.contains(username)) {
+            return new Rule(username, false, null);
         }
 
         List<Rule> auths = session.getRules().stream()

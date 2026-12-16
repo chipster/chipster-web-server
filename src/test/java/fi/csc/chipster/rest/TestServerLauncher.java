@@ -177,6 +177,19 @@ public class TestServerLauncher {
                 .getCredentials();
     }
 
+    /**
+     * Token of a service that isn't allowed to access sessions
+     */
+    public CredentialsProvider getWebServerToken() {
+        return new AuthenticationClient(serviceLocatorClient, Role.WEB_SERVER, Role.WEB_SERVER, Role.SERVER)
+                .getCredentials();
+    }
+
+    public CredentialsProvider getJobHistoryToken() {
+        return new AuthenticationClient(serviceLocatorClient, Role.JOB_HISTORY, Role.JOB_HISTORY, Role.SERVER)
+                .getCredentials();
+    }
+
     public CredentialsProvider getFileBrokerToken() {
         return new AuthenticationClient(serviceLocatorClient, Role.FILE_BROKER, Role.FILE_BROKER, Role.SERVER)
                 .getCredentials();

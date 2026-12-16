@@ -60,7 +60,8 @@ public class SessionLabelResource {
 
     @GET
     @Path("{id}")
-    @RolesAllowed({ Role.CLIENT, Role.SERVER, Role.SESSION_TOKEN })
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.JOB_HISTORY, Role.FILE_BROKER, Role.SESSION_WORKER,
+            Role.SESSION_TOKEN })
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
     public Response get(@PathParam("id") UUID labelId, @Context SecurityContext sc) {
@@ -77,7 +78,8 @@ public class SessionLabelResource {
     }
 
     @GET
-    @RolesAllowed({ Role.CLIENT, Role.SERVER, Role.SESSION_TOKEN })
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.JOB_HISTORY, Role.FILE_BROKER, Role.SESSION_WORKER,
+            Role.SESSION_TOKEN })
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
     public Response getAll(@Context SecurityContext sc) {
@@ -91,7 +93,7 @@ public class SessionLabelResource {
 
     @POST
     @Path(RestUtils.PATH_ARRAY)
-    @RolesAllowed({ Role.CLIENT, Role.SERVER })
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
@@ -105,7 +107,7 @@ public class SessionLabelResource {
     }
 
     @POST
-    @RolesAllowed({ Role.CLIENT, Role.SERVER })
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
@@ -160,7 +162,7 @@ public class SessionLabelResource {
     }
 
     @PUT
-    @RolesAllowed({ Role.CLIENT, Role.SERVER })
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Path("{id}")
     @Consumes(MediaType.APPLICATION_JSON)
     @Transaction
@@ -188,7 +190,7 @@ public class SessionLabelResource {
     }
 
     @DELETE
-    @RolesAllowed({ Role.CLIENT, Role.SERVER })
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Path("{id}")
     @Transaction
     public Response delete(@PathParam("id") UUID labelId, @Context SecurityContext sc) {
