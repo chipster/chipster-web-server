@@ -90,6 +90,11 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
     private long waitTimeout;
     /** Set while rescheduleNewJobs() runs, see there */
     private boolean rescheduling = false;
+    /**
+     * Set by schedule() when the session-db fails, cleared and checked by
+     * rescheduleNewJobs(), see there
+     */
+    private boolean sessionDbFailed = false;
 
     /**
      * A scheduled job that the job scheduler hasn't accepted in this many times
@@ -531,7 +536,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
     }
 
     /**
-     * Timer for checking the timeouts
+     * Timer for checking the timeouts, and for giving the waiting jobs a turn
      */
     private void handleJobTimer() {
 
@@ -616,6 +621,14 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                     expire(jobIdPair, expirationMessage, compLog);
                 }
             }
+
+            // give the waiting jobs a turn if one of them could run now. Usually
+            // removeJob() has done it already when the slots were freed, but a pass that
+            // stopped on a session-db failure leaves jobs in the queue with free slots
+            if (isQueueRunnable()) {
+                logger.info("a waiting job could run now");
+                rescheduleNewJobs();
+            }
         }
 
         // logger.info(RestUtils.asJson(this.getStatus(), false));
@@ -629,10 +642,6 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         synchronized (jobs) {
 
             int userNewCount = jobs.getNewSlots(jobState.getUserId());
-            int userScheduledCount = jobs.getScheduledSlots(jobState.getUserId());
-            int userRunningCount = jobs.getRunningSlots(jobState.getUserId());
-            int userScheduledStorage = jobs.getScheduledStorage(jobState.getUserId());
-            int userRunningStorage = jobs.getRunningStorage(jobState.getUserId());
 
             // check if user is allowed to run jobs of this size
             if (jobState.getSlots() > this.maxScheduledAndRunningSlotsPerUser) {
@@ -658,7 +667,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             }
 
             // keep in queue if normal personal limit of running jobs is reached
-            if (userRunningCount + userScheduledCount + jobState.getSlots() > this.maxScheduledAndRunningSlotsPerUser) {
+            if (!hasUserSlots(jobState)) {
                 logger.info("max job count of running jobs (" + this.maxScheduledAndRunningSlotsPerUser
                         + ") reached by user " + jobState.getUserId());
                 // user's slot quota is full
@@ -667,7 +676,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             }
 
             // counting only special requests for now
-            int jobStorage = jobState.getStorage() != null ? jobState.getStorage() : 0;
+            int jobStorage = getStorage(jobState);
 
             // check if user is allowed to run jobs of this size
             if (jobStorage > this.maxScheduledAndRunningStoragePerUser) {
@@ -682,8 +691,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             }
 
             // keep in queue if normal personal limit of storage in running jobs is reached
-            if (userRunningStorage + userScheduledStorage
-                    + jobStorage > this.maxScheduledAndRunningStoragePerUser) {
+            if (!hasUserStorage(jobState)) {
                 logger.info("max job storage of running jobs (" + this.maxScheduledAndRunningStoragePerUser
                         + ") reached by user " + jobState.getUserId());
                 // user's slot quota is full
@@ -720,17 +728,94 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
                 this.bashJobScheduler.updateDbJob(idPair, JobState.WAITING, stateDetail, null, allowedStates);
 
-            } catch (IllegalStateException | RestException e) {
+            } catch (IllegalStateException e) {
                 logger.error("failed to update job " + idPair.toString(), e);
+                return;
+            } catch (RestException e) {
+                // the job stays in the queue
+                logger.error("failed to update job " + idPair.toString(), e);
+                sessionDbFailed = true;
                 return;
             }
 
         } else {
 
             logger.info("schedule job " + idPair);
-            this.bashJobScheduler.scheduleJob(idPair, jobState.getSlots(), jobState.getStorage(),
-                    jobState.getTool(), jobState.getRuntime());
+
+            try {
+                this.bashJobScheduler.scheduleJob(idPair, jobState.getSlots(), jobState.getStorage(),
+                        jobState.getTool(), jobState.getRuntime());
+
+            } catch (RestException e) {
+                // the job scheduler released the slots. Keep the job in the queue: it's
+                // tried again when the next job leaves the scheduler or from the job
+                // timer, and the pass that may be running stops here
+                logger.error("failed to schedule job " + idPair + ", keep it in the queue", e);
+                synchronized (jobs) {
+                    jobState.removeScheduled();
+                    sessionDbFailed = true;
+                }
+            }
         }
+    }
+
+    /**
+     * Whether the user's scheduled and running jobs leave slots for this one
+     *
+     * The caller holds the jobs lock.
+     */
+    private boolean hasUserSlots(SchedulerJob jobState) {
+        int userScheduledCount = jobs.getScheduledSlots(jobState.getUserId());
+        int userRunningCount = jobs.getRunningSlots(jobState.getUserId());
+
+        return userRunningCount + userScheduledCount + jobState.getSlots() <= this.maxScheduledAndRunningSlotsPerUser;
+    }
+
+    /**
+     * Whether the user's scheduled and running jobs leave storage for this one
+     *
+     * The caller holds the jobs lock.
+     */
+    private boolean hasUserStorage(SchedulerJob jobState) {
+        int userScheduledStorage = jobs.getScheduledStorage(jobState.getUserId());
+        int userRunningStorage = jobs.getRunningStorage(jobState.getUserId());
+
+        return userRunningStorage + userScheduledStorage
+                + getStorage(jobState) <= this.maxScheduledAndRunningStoragePerUser;
+    }
+
+    /**
+     * The job's storage request, counting only special requests for now
+     */
+    private static int getStorage(SchedulerJob jobState) {
+        return jobState.getStorage() != null ? jobState.getStorage() : 0;
+    }
+
+    /**
+     * Whether some waiting job could run now: the job scheduler has the slots for
+     * it and its user's limits allow it
+     *
+     * Checked by the job timer before it starts a pass, so that the timer doesn't
+     * run a pass every second over a queue that can't move: each attempt in a
+     * pass updates the job's WAITING state in the session-db. A pass started for
+     * a runnable job schedules it, which changes the answer. The caller holds the
+     * jobs lock.
+     */
+    private boolean isQueueRunnable() {
+
+        if (jobs.getNewJobs().isEmpty()) {
+            return false;
+        }
+
+        int freeSlots = this.bashJobScheduler.getFreeSlots();
+
+        for (SchedulerJob jobState : jobs.getNewJobs().values()) {
+            if (jobState.getSlots() <= freeSlots && hasUserSlots(jobState) && hasUserStorage(jobState)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -826,11 +911,15 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
     /**
      * Try to schedule all waiting jobs, oldest first
      *
-     * Called by removeJob(). The caller holds the jobs lock. A scheduling attempt
-     * can fail and expire the job, which calls this again: that call returns right
-     * away, because the running pass tries the remaining jobs anyway. An attempt
-     * that throws doesn't stop the others, nor the caller: expire() must still get
-     * to endJob().
+     * Called by removeJob(), and by the job timer when a waiting job could run
+     * (isQueueRunnable()). The caller holds the jobs lock. When the session-db
+     * fails, schedule() keeps the job in the queue and sets sessionDbFailed, and
+     * the pass stops: the remaining jobs would fail the same way. They are all
+     * tried again on a later pass. The rescheduling flag guards against a path
+     * that removes a job during the pass, e.g. expire() of a job whose tool is
+     * gone: that call returns right away, because the running pass tries the
+     * remaining jobs anyway. An attempt that throws doesn't stop the others, nor
+     * the caller: expire() must still get to endJob().
      */
     private void rescheduleNewJobs() {
 
@@ -845,12 +934,20 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         if (newJobs.size() > 0) {
             logger.info("rescheduling " + newJobs.size() + " waiting jobs");
             rescheduling = true;
+            sessionDbFailed = false;
             try {
+                int tried = 0;
                 for (Entry<IdPair, SchedulerJob> job : newJobs) {
                     try {
                         schedule(job.getKey(), job.getValue());
                     } catch (RuntimeException e) {
                         logger.error("failed to reschedule job " + job.getKey(), e);
+                    }
+                    tried++;
+                    if (sessionDbFailed) {
+                        logger.warn("session-db failed, " + (newJobs.size() - tried)
+                                + " waiting jobs are left in the queue");
+                        break;
                     }
                 }
             } finally {

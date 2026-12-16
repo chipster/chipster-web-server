@@ -288,7 +288,8 @@ public class BashJobScheduler implements JobScheduler {
     }
 
     @Override
-    public void scheduleJob(IdPair idPair, int slots, Integer storage, ToolboxTool tool, Runtime runtime) {
+    public void scheduleJob(IdPair idPair, int slots, Integer storage, ToolboxTool tool, Runtime runtime)
+            throws RestException {
 
         boolean run = false;
         boolean isBusy = false;
@@ -349,13 +350,13 @@ public class BashJobScheduler implements JobScheduler {
                     jobs.remove(idPair);
                 }
                 return;
-            } catch (RestException e1) {
-                logger.error("failed to change job state to SCHEDULED " + idPair, e1);
+            } catch (RestException e) {
+                // the session-db failed: release the slots and let the scheduler keep the
+                // job in the queue
                 synchronized (jobs) {
                     jobs.remove(idPair);
                 }
-                this.scheduler.expire(idPair, "failed to change job state to SCHEDULED", null);
-                return;
+                throw e;
             }
 
             String sessionToken = null;
@@ -374,12 +375,11 @@ public class BashJobScheduler implements JobScheduler {
                 sessionToken = sessionDbClient.createSessionToken(idPair.getSessionId(),
                         this.tokenValidTime * 24 * 60 * 60);
             } catch (RestException e) {
-                logger.error("failed to get the session token for the job " + idPair, e);
+                // see above
                 synchronized (jobs) {
                     jobs.remove(idPair);
                 }
-                this.scheduler.expire(idPair, "failed to get the session token", null);
-                return;
+                throw e;
             }
 
             HashMap<String, String> env = getEnv(tool, runtime, idPair, slots, storage, sessionToken);
@@ -408,14 +408,8 @@ public class BashJobScheduler implements JobScheduler {
                 // see above, the job holds nothing here
                 logger.warn("job " + idPair + " can't wait: " + e.getMessage());
                 return;
-            } catch (RestException e1) {
-                logger.error("failed to change job state to WAITING " + idPair, e1);
-                synchronized (jobs) {
-                    jobs.remove(idPair);
-                }
-                this.scheduler.expire(idPair, "failed to change job state to WAITING", null);
-                return;
             }
+            // a RestException goes to the scheduler, the job holds nothing here
         }
     }
 
@@ -907,6 +901,14 @@ public class BashJobScheduler implements JobScheduler {
     @Override
     public long getHeartbeatInterval() {
         return this.bashJobTimerInterval;
+    }
+
+    @Override
+    public int getFreeSlots() {
+        synchronized (jobs) {
+            // the same count as in scheduleJob()
+            return this.maxSlots - BashJobs.getSlots(jobs.getHeartbeatJobs().values());
+        }
     }
 
     @Override
