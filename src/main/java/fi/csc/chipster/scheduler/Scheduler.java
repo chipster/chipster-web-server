@@ -4,10 +4,12 @@ import java.io.IOException;
 import java.net.URI;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Map.Entry;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.UUID;
@@ -30,7 +32,6 @@ import fi.csc.chipster.rest.RestUtils;
 import fi.csc.chipster.rest.ServerComponent;
 import fi.csc.chipster.rest.StatusSource;
 import fi.csc.chipster.scheduler.bash.BashJobScheduler;
-import fi.csc.chipster.scheduler.offer.OfferJobScheduler;
 import fi.csc.chipster.scheduler.resource.SchedulerResource;
 import fi.csc.chipster.servicelocator.ServiceLocatorClient;
 import fi.csc.chipster.sessiondb.RestException;
@@ -50,7 +51,6 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
     private Logger logger = LogManager.getLogger();
 
-    private static final String CONF_BASH_ENABLED = "scheduler-bash-enabled";
     private static final String CONF_GET_JOBS_FROM_DB = "scheduler-get-jobs-from-db";
 
     public static final String CONF_WAIT_TIMEOUT = "scheduler-wait-timeout";
@@ -84,15 +84,25 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
     private HttpServer adminServer;
 
     private BashJobScheduler bashJobScheduler;
-    private OfferJobScheduler offerJobScheduler;
 
     private long heartbeatLostTimeout;
 
     private long waitTimeout;
+    /** Set while rescheduleNewJobs() runs, see there */
+    private boolean rescheduling = false;
+    /**
+     * Set by schedule() when the session-db fails, cleared and checked by
+     * rescheduleNewJobs(), see there
+     */
+    private boolean sessionDbFailed = false;
+
+    /**
+     * A scheduled job that the job scheduler hasn't accepted in this many times
+     * scheduler-wait-timeout is put back in the queue
+     */
+    private static final int SCHEDULED_TIMEOUT_FACTOR = 5;
 
     private boolean getJobsFromDb;
-
-    private boolean bashJobSchedulerEnabled;
 
     private HttpServer httpServer;
 
@@ -116,14 +126,14 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         this.maxNewSlotsPerUser = config.getInt(CONF_MAX_NEW_SLOTS_PER_USER);
         this.waitTimeout = config.getLong(CONF_WAIT_TIMEOUT);
         this.getJobsFromDb = config.getBoolean(CONF_GET_JOBS_FROM_DB);
-        this.bashJobSchedulerEnabled = config.getBoolean(CONF_BASH_ENABLED);
 
         logger.info("runnable jobs can wait " + waitRunnableTimeout + " seconds in queue");
         logger.info("check jobs every " + jobTimerInterval / 1000 + " second(s)");
         logger.info("remove job if heartbeat is lost for " + heartbeatLostTimeout + " seconds");
         logger.info("max scheduled and running slots: " + maxScheduledAndRunningSlotsPerUser);
         logger.info("max slots in queue per user: " + maxNewSlotsPerUser);
-        logger.info("job can be rescheduled after: " + waitTimeout + " seconds");
+        logger.info("a scheduled job is put back in the queue if the job scheduler hasn't accepted it in "
+                + waitTimeout * SCHEDULED_TIMEOUT_FACTOR + " seconds");
 
         this.serviceLocator = new ServiceLocatorClient(config);
         this.authService = new AuthenticationClient(serviceLocator, username, password, Role.SERVER);
@@ -132,12 +142,12 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         this.toolbox = new ToolboxClientComp(toolboxUrl);
 
         this.sessionDbClient = new SessionDbClient(serviceLocator, authService.getCredentials(), Role.SERVER);
-        this.sessionDbClient.subscribe(SessionDbTopicConfig.ALL_JOBS_TOPIC, this, "scheduler-job-listener");
 
         logger.info("start " + BashJobScheduler.class.getSimpleName());
         this.bashJobScheduler = new BashJobScheduler(this, this.sessionDbClient, this.serviceLocator, config);
-        // logger.info("start " + OfferJobScheduler.class.getSimpleName());
-        // this.offerJobScheduler = new OfferJobScheduler(config, authService, this);
+
+        // the job events need the job scheduler
+        this.sessionDbClient.subscribe(SessionDbTopicConfig.ALL_JOBS_TOPIC, this, "scheduler-job-listener");
 
         if (this.getJobsFromDb) {
             logger.info("getting unfinished jobs from the session-db");
@@ -150,8 +160,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         // report their heartbeat (when scheduler is restarted)
         long jobTimerStartDelay = Math.max(
                 this.jobTimerInterval,
-                Math.max(this.bashJobScheduler.getHeartbeatInterval(),
-                        this.offerJobScheduler != null ? this.offerJobScheduler.getHeartbeatInterval() : 0))
+                this.bashJobScheduler.getHeartbeatInterval())
                 + 1000;
 
         this.jobTimer = new Timer("job timer", true);
@@ -192,12 +201,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
         logger.info("starting the admin rest server");
 
-        AdminResource adminResource = null;
-        if (offerJobScheduler != null) {
-            adminResource = new AdminResource(config, this, offerJobScheduler.getPubSubServer());
-        } else {
-            adminResource = new AdminResource(config, this);
-        }
+        AdminResource adminResource = new AdminResource(config, this);
 
         this.adminServer = RestUtils.startAdminServer(
                 adminResource,
@@ -205,14 +209,6 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                 config, authService, this.serviceLocator);
 
         logger.info("scheduler is up and running");
-    }
-
-    private JobScheduler getJobScheduler(SchedulerJob job) {
-        if (this.bashJobSchedulerEnabled) {
-            return bashJobScheduler;
-        } else {
-            return offerJobScheduler;
-        }
     }
 
     /**
@@ -298,10 +294,8 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                         int slots = getSlots(job, tool);
                         Integer storage = getStorage(job, tool);
 
-                        SchedulerJob schedulerJob = jobs.addRunningJob(
-                                new IdPair(idPair.getSessionId(), idPair.getJobId()), job.getCreatedBy(),
-                                slots, storage, tool, runtime);
-                        this.getJobScheduler(schedulerJob).addRunningJob(idPair, slots, storage, tool, runtime);
+                        jobs.addRunningJob(idPair, job.getCreatedBy(), slots, storage, tool, runtime);
+                        this.bashJobScheduler.addRunningJob(idPair, slots, storage, tool, runtime);
                     } catch (RestException | IOException e) {
                         logger.error("could add a running job " + asShort(idPair.getJobId()), e);
                     }
@@ -386,10 +380,6 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             logger.warn("failed to stop the session-db client", e);
         }
 
-        if (this.offerJobScheduler != null) {
-            this.offerJobScheduler.close();
-        }
-
         authService.close();
 
         RestUtils.shutdown("scheduler-admin", adminServer);
@@ -468,6 +458,14 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                 switch (job.getState()) {
                 case NEW:
 
+                    if (jobs.get(jobIdPair) != null) {
+                        // created between the subscription and the query of getStateFromDb(),
+                        // which scheduled it already: scheduling it again would start a second
+                        // pod and fail on the job's state in the session-db
+                        logger.info("received a new job " + jobIdPair + ", but it's known already");
+                        break;
+                    }
+
                     // when a client adds a new job, try to schedule it immediately
                     logger.info("received a new job " + jobIdPair + ", trying to schedule it");
                     SchedulerJob jobState = jobs.addNewJob(jobIdPair, job.getCreatedBy(), getSlots(job, tool),
@@ -487,19 +485,15 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                 if (job.getState().isFinishedByComp()) {
                     logger.info("job " + jobIdPair + " finished by comp");
 
-                    SchedulerJob removedJob = jobs.remove(jobIdPair);
-
-                    if (removedJob != null) {
-                        JobScheduler jobScheduler = this.getJobScheduler(removedJob);
-                        jobScheduler.removeFinishedJob(jobIdPair);
-
-                        newResourcesAvailable(jobScheduler);
+                    if (jobs.get(jobIdPair) != null) {
+                        this.bashJobScheduler.removeFinishedJob(jobIdPair);
+                        removeJob(jobIdPair);
                     } else {
                         logger.error("job not found");
                     }
                 }
 
-                // job has been cancelled, inform comps and remove from scheduler
+                // job has been cancelled, remove it from the scheduler
                 else if (job.getState() == JobState.CANCELLED) {
                     cancelJob(jobIdPair);
 
@@ -528,22 +522,21 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
     private void cancelJob(IdPair jobIdPair) {
 
-        SchedulerJob removedJob = null;
-
         synchronized (jobs) {
 
             logger.info("cancel job " + jobIdPair);
-            removedJob = jobs.remove(jobIdPair);
-        }
 
-        if (removedJob != null) {
-            this.getJobScheduler(removedJob)
-                    .cancelJob(jobIdPair);
+            if (jobs.get(jobIdPair) != null) {
+                // frees the slots right away, although the pod is deleted in the background:
+                // a waiting job can get its pod while the cancelled one is still terminating
+                this.bashJobScheduler.cancelJob(jobIdPair);
+                removeJob(jobIdPair);
+            }
         }
     }
 
     /**
-     * Timer for checking the timeouts
+     * Timer for checking the timeouts, and for giving the waiting jobs a turn
      */
     private void handleJobTimer() {
 
@@ -565,14 +558,14 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             // check if scheduled job is actually running already
 
             for (IdPair jobIdPair : jobs.getScheduledJobs().keySet()) {
-                JobScheduler jobScheduler = this.getJobScheduler(jobs.get(jobIdPair));
-                Instant lastHeartbeat = jobScheduler.getLastHeartbeat(jobIdPair);
+                Instant lastHeartbeat = this.bashJobScheduler.getLastHeartbeat(jobIdPair);
 
                 if (lastHeartbeat == null) {
 
                     // not running yet
 
-                    if (jobs.get(jobIdPair).getTimeSinceScheduled() > this.waitTimeout * 5) {
+                    if (jobs.get(jobIdPair).getTimeSinceScheduled() > this.waitTimeout
+                            * SCHEDULED_TIMEOUT_FACTOR) {
                         // JobSchedule should have call busy() already
                         logger.warn("JobScheduler has kept " + jobIdPair + " in scheduled state too long, timeout");
                         this.busy(jobIdPair);
@@ -591,8 +584,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             // comp and the job is lost
 
             for (IdPair jobIdPair : jobs.getRunningJobs().keySet()) {
-                JobScheduler jobScheduler = this.getJobScheduler(jobs.get(jobIdPair));
-                Instant lastHeartbeat = jobScheduler.getLastHeartbeat(jobIdPair);
+                Instant lastHeartbeat = this.bashJobScheduler.getLastHeartbeat(jobIdPair);
 
                 // the job never really started. Probably comp startup failed because of missing
                 // runtime or something.
@@ -616,8 +608,8 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                     String compLog = null;
 
                     try {
-                        compLog = jobScheduler.getLog(jobIdPair);
-                        jobScheduler.logCompLog(jobIdPair, compLog);
+                        compLog = this.bashJobScheduler.getLog(jobIdPair);
+                        this.bashJobScheduler.logCompLog(jobIdPair, compLog);
 
                     } catch (Exception e) {
                         logger.error("failed to get comp logs", e);
@@ -625,9 +617,17 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
                     }
 
                     // try to clean-up in any case
-                    jobScheduler.removeFinishedJob(jobIdPair);
+                    this.bashJobScheduler.removeFinishedJob(jobIdPair);
                     expire(jobIdPair, expirationMessage, compLog);
                 }
+            }
+
+            // give the waiting jobs a turn if one of them could run now. Usually
+            // removeJob() has done it already when the slots were freed, but a pass that
+            // stopped on a session-db failure leaves jobs in the queue with free slots
+            if (isQueueRunnable()) {
+                logger.info("a waiting job could run now");
+                rescheduleNewJobs();
             }
         }
 
@@ -642,10 +642,6 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
         synchronized (jobs) {
 
             int userNewCount = jobs.getNewSlots(jobState.getUserId());
-            int userScheduledCount = jobs.getScheduledSlots(jobState.getUserId());
-            int userRunningCount = jobs.getRunningSlots(jobState.getUserId());
-            int userScheduledStorage = jobs.getScheduledStorage(jobState.getUserId());
-            int userRunningStorage = jobs.getRunningStorage(jobState.getUserId());
 
             // check if user is allowed to run jobs of this size
             if (jobState.getSlots() > this.maxScheduledAndRunningSlotsPerUser) {
@@ -671,7 +667,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             }
 
             // keep in queue if normal personal limit of running jobs is reached
-            if (userRunningCount + userScheduledCount + jobState.getSlots() > this.maxScheduledAndRunningSlotsPerUser) {
+            if (!hasUserSlots(jobState)) {
                 logger.info("max job count of running jobs (" + this.maxScheduledAndRunningSlotsPerUser
                         + ") reached by user " + jobState.getUserId());
                 // user's slot quota is full
@@ -680,7 +676,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             }
 
             // counting only special requests for now
-            int jobStorage = jobState.getStorage() != null ? jobState.getStorage() : 0;
+            int jobStorage = getStorage(jobState);
 
             // check if user is allowed to run jobs of this size
             if (jobStorage > this.maxScheduledAndRunningStoragePerUser) {
@@ -695,8 +691,7 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
             }
 
             // keep in queue if normal personal limit of storage in running jobs is reached
-            if (userRunningStorage + userScheduledStorage
-                    + jobStorage > this.maxScheduledAndRunningStoragePerUser) {
+            if (!hasUserStorage(jobState)) {
                 logger.info("max job storage of running jobs (" + this.maxScheduledAndRunningStoragePerUser
                         + ") reached by user " + jobState.getUserId());
                 // user's slot quota is full
@@ -715,7 +710,8 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
         if (perUserSlotsReached || perUserStorageReached) {
 
-            // update job after releasing the this.jobs lock
+            // the session-db update is made here, under the caller's jobs lock like
+            // the rest of the scheduler's session-db calls
             HashSet<JobState> allowedStates = new HashSet<>() {
                 {
                     add(JobState.NEW);
@@ -732,18 +728,94 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
                 this.bashJobScheduler.updateDbJob(idPair, JobState.WAITING, stateDetail, null, allowedStates);
 
-            } catch (IllegalStateException | RestException e) {
+            } catch (IllegalStateException e) {
                 logger.error("failed to update job " + idPair.toString(), e);
+                return;
+            } catch (RestException e) {
+                // the job stays in the queue
+                logger.error("failed to update job " + idPair.toString(), e);
+                sessionDbFailed = true;
                 return;
             }
 
         } else {
 
-            JobScheduler jobScheduler = this.getJobScheduler(jobState);
-            logger.info("schedule job " + idPair + " using " + jobScheduler.getClass().getSimpleName());
-            jobScheduler.scheduleJob(idPair, jobState.getSlots(), jobState.getStorage(), jobState.getTool(),
-                    jobState.getRuntime());
+            logger.info("schedule job " + idPair);
+
+            try {
+                this.bashJobScheduler.scheduleJob(idPair, jobState.getSlots(), jobState.getStorage(),
+                        jobState.getTool(), jobState.getRuntime());
+
+            } catch (RestException e) {
+                // the job scheduler released the slots. Keep the job in the queue: it's
+                // tried again when the next job leaves the scheduler or from the job
+                // timer, and the pass that may be running stops here
+                logger.error("failed to schedule job " + idPair + ", keep it in the queue", e);
+                synchronized (jobs) {
+                    jobState.removeScheduled();
+                    sessionDbFailed = true;
+                }
+            }
         }
+    }
+
+    /**
+     * Whether the user's scheduled and running jobs leave slots for this one
+     *
+     * The caller holds the jobs lock.
+     */
+    private boolean hasUserSlots(SchedulerJob jobState) {
+        int userScheduledCount = jobs.getScheduledSlots(jobState.getUserId());
+        int userRunningCount = jobs.getRunningSlots(jobState.getUserId());
+
+        return userRunningCount + userScheduledCount + jobState.getSlots() <= this.maxScheduledAndRunningSlotsPerUser;
+    }
+
+    /**
+     * Whether the user's scheduled and running jobs leave storage for this one
+     *
+     * The caller holds the jobs lock.
+     */
+    private boolean hasUserStorage(SchedulerJob jobState) {
+        int userScheduledStorage = jobs.getScheduledStorage(jobState.getUserId());
+        int userRunningStorage = jobs.getRunningStorage(jobState.getUserId());
+
+        return userRunningStorage + userScheduledStorage
+                + getStorage(jobState) <= this.maxScheduledAndRunningStoragePerUser;
+    }
+
+    /**
+     * The job's storage request, counting only special requests for now
+     */
+    private static int getStorage(SchedulerJob jobState) {
+        return jobState.getStorage() != null ? jobState.getStorage() : 0;
+    }
+
+    /**
+     * Whether some waiting job could run now: the job scheduler has the slots for
+     * it and its user's limits allow it
+     *
+     * Checked by the job timer before it starts a pass, so that the timer doesn't
+     * run a pass every second over a queue that can't move: each attempt in a
+     * pass updates the job's WAITING state in the session-db. A pass started for
+     * a runnable job schedules it, which changes the answer. The caller holds the
+     * jobs lock.
+     */
+    private boolean isQueueRunnable() {
+
+        if (jobs.getNewJobs().isEmpty()) {
+            return false;
+        }
+
+        int freeSlots = this.bashJobScheduler.getFreeSlots();
+
+        for (SchedulerJob jobState : jobs.getNewJobs().values()) {
+            if (jobState.getSlots() <= freeSlots && hasUserSlots(jobState) && hasUserStorage(jobState)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -755,7 +827,9 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
      */
     public void expire(IdPair jobId, String reason, String screenOutput) {
         logger.warn("expire job " + jobId + ": " + reason);
-        jobs.remove(jobId);
+        synchronized (jobs) {
+            removeJob(jobId);
+        }
         endJob(jobId, JobState.EXPIRED_WAITING, reason, screenOutput);
     }
 
@@ -800,53 +874,84 @@ public class Scheduler implements SessionEventListener, StatusSource, JobSchedul
 
     public Map<String, Object> getStatus() {
         HashMap<String, Object> status = new HashMap<>();
-        status.put("newJobCount", jobs.getNewJobs().size());
-        status.put("runningJobCount", jobs.getRunningJobs().size());
-        status.put("scheduledJobCount", jobs.getScheduledJobs().size());
 
-        status.put("newSlotCount", SchedulerJobs.getSlots(jobs.getNewJobs().values()));
-        status.put("runningSlotCount", SchedulerJobs.getSlots(jobs.getRunningJobs().values()));
-        status.put("scheduledSlotCount", SchedulerJobs.getSlots(jobs.getScheduledJobs().values()));
+        synchronized (jobs) {
+            status.put("newJobCount", jobs.getNewJobs().size());
+            status.put("runningJobCount", jobs.getRunningJobs().size());
+            status.put("scheduledJobCount", jobs.getScheduledJobs().size());
 
-        if (this.offerJobScheduler != null) {
-            status.putAll(this.offerJobScheduler.getStatus());
+            status.put("newSlotCount", SchedulerJobs.getSlots(jobs.getNewJobs().values()));
+            status.put("runningSlotCount", SchedulerJobs.getSlots(jobs.getRunningJobs().values()));
+            status.put("scheduledSlotCount", SchedulerJobs.getSlots(jobs.getScheduledJobs().values()));
         }
+
         status.putAll(this.bashJobScheduler.getStatus());
 
         return status;
     }
 
     /**
-     * Get all waiting jobs and try to schedule them
-     * 
-     * We have to send all of them, because we can't know what kind of jobs are
-     * accepted by different comps.
-     * 
-     * The oldest jobs jobs are sent first although the previous failed attempts
-     * have most likely already reseted the timestamp.
-     * 
-     * @throws RestException
+     * Forget a job
+     *
+     * If the job held slots, i.e. it was scheduled or running, the waiting jobs
+     * get a turn. Release the job in the job scheduler before this. The caller
+     * holds the jobs lock.
      */
-    @Override
-    public void newResourcesAvailable(JobScheduler jobScheduler) {
+    private SchedulerJob removeJob(IdPair idPair) {
 
-        List<IdPair> newJobs = null;
+        SchedulerJob removedJob = jobs.remove(idPair);
 
-        synchronized (jobs) {
-
-            newJobs = jobs.getNewJobs().entrySet().stream()
-                    .filter(e -> getJobScheduler(jobs.get(e.getKey())) == jobScheduler)
-                    .sorted((e1, e2) -> e1.getValue().getNewTimestamp().compareTo(e2.getValue().getNewTimestamp()))
-                    .map(e -> e.getKey()).collect(Collectors.toList());
+        if (removedJob != null && !removedJob.isNew()) {
+            rescheduleNewJobs();
         }
 
-        if (newJobs.size() > 0) {
-            logger.info(
-                    "rescheduling " + newJobs.size() + " waiting jobs in " + jobScheduler.getClass().getSimpleName());
-            for (IdPair idPair : newJobs) {
-                SchedulerJob jobState = jobs.get(idPair);
+        return removedJob;
+    }
 
-                schedule(idPair, jobState);
+    /**
+     * Try to schedule all waiting jobs, oldest first
+     *
+     * Called by removeJob(), and by the job timer when a waiting job could run
+     * (isQueueRunnable()). The caller holds the jobs lock. When the session-db
+     * fails, schedule() keeps the job in the queue and sets sessionDbFailed, and
+     * the pass stops: the remaining jobs would fail the same way. They are all
+     * tried again on a later pass. The rescheduling flag guards against a path
+     * that removes a job during the pass, e.g. expire() of a job whose tool is
+     * gone: that call returns right away, because the running pass tries the
+     * remaining jobs anyway. An attempt that throws doesn't stop the others, nor
+     * the caller: expire() must still get to endJob().
+     */
+    private void rescheduleNewJobs() {
+
+        if (rescheduling) {
+            return;
+        }
+
+        List<Entry<IdPair, SchedulerJob>> newJobs = jobs.getNewJobs().entrySet().stream()
+                .sorted(Entry.comparingByValue(Comparator.comparing(SchedulerJob::getNewTimestamp)))
+                .collect(Collectors.toList());
+
+        if (newJobs.size() > 0) {
+            logger.info("rescheduling " + newJobs.size() + " waiting jobs");
+            rescheduling = true;
+            sessionDbFailed = false;
+            try {
+                int tried = 0;
+                for (Entry<IdPair, SchedulerJob> job : newJobs) {
+                    try {
+                        schedule(job.getKey(), job.getValue());
+                    } catch (RuntimeException e) {
+                        logger.error("failed to reschedule job " + job.getKey(), e);
+                    }
+                    tried++;
+                    if (sessionDbFailed) {
+                        logger.warn("session-db failed, " + (newJobs.size() - tried)
+                                + " waiting jobs are left in the queue");
+                        break;
+                    }
+                }
+            } finally {
+                rescheduling = false;
             }
         }
     }
