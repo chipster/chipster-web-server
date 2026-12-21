@@ -113,11 +113,6 @@ public class TestServerLauncher {
                 .getAuthenticatedClient().target(getTargetUri(role));
     }
 
-    public WebTarget getCompTarget(String role) {
-        return new AuthenticationClient(serviceLocatorClient, Role.COMP, Role.COMP, Role.SERVER)
-                .getAuthenticatedClient().target(getTargetUri(role));
-    }
-
     public WebTarget getSessionStorageUserTarget(String role) {
         return new AuthenticationClient(serviceLocatorClient, Role.SESSION_DB, Role.SESSION_DB, Role.SERVER)
                 .getAuthenticatedClient().target(getTargetUri(role));
