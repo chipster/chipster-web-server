@@ -23,10 +23,14 @@ import fi.csc.chipster.sessiondb.model.Dataset;
 import fi.csc.chipster.sessiondb.model.DatasetIdPair;
 import fi.csc.chipster.sessiondb.model.File;
 import fi.csc.chipster.sessiondb.model.FileState;
+import fi.csc.chipster.sessiondb.model.Input;
 import fi.csc.chipster.sessiondb.model.Job;
 import fi.csc.chipster.sessiondb.model.JobIdPair;
 import fi.csc.chipster.sessiondb.model.Label;
 import fi.csc.chipster.sessiondb.model.LabelIdPair;
+import fi.csc.chipster.sessiondb.model.MetadataFile;
+import fi.csc.chipster.sessiondb.model.Output;
+import fi.csc.chipster.sessiondb.model.Parameter;
 import fi.csc.chipster.sessiondb.model.Rule;
 import fi.csc.chipster.sessiondb.model.Session;
 import fi.csc.chipster.sessiondb.model.SessionEvent;
@@ -317,6 +321,7 @@ public class SessionDbApi {
      */
     public void updateSession(Session session, org.hibernate.Session hibernateSession) {
         UUID sessionId = session.getSessionId();
+        session.setNotes(removeNulCharacters(session.getNotes(), "notes of session " + sessionId));
         // persist
         HibernateUtil.update(session, session.getSessionId(), hibernateSession);
 
@@ -427,6 +432,8 @@ public class SessionDbApi {
     public void updateDataset(Dataset newDataset, Dataset dbDataset, UUID sessionId,
             org.hibernate.Session hibernateSession) {
 
+        removeNulCharacters(newDataset);
+
         FileState fileState = null;
 
         if (newDataset.getFile() != null) {
@@ -447,6 +454,8 @@ public class SessionDbApi {
     }
 
     public void createDataset(Dataset dataset, UUID sessionId, org.hibernate.Session hibernateSession) {
+
+        removeNulCharacters(dataset);
 
         checkFileModification(dataset, hibernateSession);
 
@@ -528,6 +537,7 @@ public class SessionDbApi {
     }
 
     public void createJob(Job job, UUID sessionId, org.hibernate.Session hibernateSession) {
+        removeNulCharacters(job);
         HibernateUtil.persist(job, hibernateSession);
         SessionEvent event = new SessionEvent(sessionId, ResourceType.JOB, job.getJobId(), EventType.CREATE,
                 job.getState());
@@ -535,13 +545,79 @@ public class SessionDbApi {
     }
 
     public void updateJob(Job job, UUID sessionId, org.hibernate.Session hibernateSession) {
+        removeNulCharacters(job);
         HibernateUtil.update(job, job.getJobIdPair(), hibernateSession);
         SessionEvent event = new SessionEvent(sessionId, ResourceType.JOB, job.getJobId(), EventType.UPDATE,
                 job.getState());
         publish(SessionDbTopicConfig.SESSIONS_TOPIC_PREFIX + sessionId.toString(), event, hibernateSession);
     }
 
+    private void removeNulCharacters(Job job) {
+        String id = " of job " + job.getJobId();
+        job.setScreenOutput(removeNulCharacters(job.getScreenOutput(), "screen output" + id));
+        job.setStateDetail(removeNulCharacters(job.getStateDetail(), "state detail" + id));
+        job.setSourceCode(removeNulCharacters(job.getSourceCode(), "source code" + id));
+        job.setToolDescription(removeNulCharacters(job.getToolDescription(), "tool description" + id));
+
+        // jsonb columns can't store NUL characters (\u0000) either
+        if (job.getParameters() != null) {
+            for (Parameter p : job.getParameters()) {
+                String pid = " of parameter " + p.getParameterId() + id;
+                p.setValue(removeNulCharacters(p.getValue(), "value" + pid));
+                p.setDisplayName(removeNulCharacters(p.getDisplayName(), "display name" + pid));
+                p.setDescription(removeNulCharacters(p.getDescription(), "description" + pid));
+            }
+        }
+        if (job.getInputs() != null) {
+            for (Input i : job.getInputs()) {
+                String iid = " of input " + i.getInputId() + id;
+                i.setDisplayName(removeNulCharacters(i.getDisplayName(), "display name" + iid));
+                i.setDatasetName(removeNulCharacters(i.getDatasetName(), "dataset name" + iid));
+                i.setDescription(removeNulCharacters(i.getDescription(), "description" + iid));
+            }
+        }
+        if (job.getOutputs() != null) {
+            for (Output o : job.getOutputs()) {
+                o.setDisplayName(removeNulCharacters(o.getDisplayName(),
+                        "display name of output " + o.getOutputId() + id));
+            }
+        }
+        removeNulCharacters(job.getMetadataFiles(), id);
+    }
+
+    private void removeNulCharacters(Dataset dataset) {
+        String id = " of dataset " + dataset.getDatasetId();
+        dataset.setNotes(removeNulCharacters(dataset.getNotes(), "notes" + id));
+        removeNulCharacters(dataset.getMetadataFiles(), id);
+    }
+
+    private static void removeNulCharacters(List<MetadataFile> metadataFiles, String id) {
+        if (metadataFiles == null) {
+            return;
+        }
+        for (MetadataFile f : metadataFiles) {
+            String fid = " of metadata file " + f.getName() + id;
+            f.setContent(removeNulCharacters(f.getContent(), "content" + fid));
+            f.setName(removeNulCharacters(f.getName(), "name" + fid));
+        }
+    }
+
+    /**
+     * Postgres text can't store NUL characters, but a tool's screen output may contain them, and so
+     * may the error message that comp takes from it, or an old session from a zip file. Remove them,
+     * so that the update doesn't fail and e.g. lose the job's results.
+     */
+    private static String removeNulCharacters(String text, String description) {
+        if (text == null || text.indexOf('\0') < 0) {
+            return text;
+        }
+        String cleaned = text.replace("\0", "");
+        logger.warn("removed " + (text.length() - cleaned.length()) + " NUL characters from the " + description);
+        return cleaned;
+    }
+
     public void createSession(Session session, Rule auth, org.hibernate.Session hibernateSession) {
+        session.setNotes(removeNulCharacters(session.getNotes(), "notes of session " + session.getSessionId()));
         HibernateUtil.persist(session, hibernateSession);
 
         createRule(auth, session);
