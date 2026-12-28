@@ -74,7 +74,9 @@ public class SessionJobResource {
      */
     @GET
     @Path("{id}")
-    @RolesAllowed({ Role.CLIENT, Role.SERVER, Role.SESSION_TOKEN }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.JOB_HISTORY, Role.FILE_BROKER, Role.SESSION_WORKER,
+            Role.SESSION_TOKEN })
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
     public Response get(@PathParam("id") UUID jobId, @Context SecurityContext sc) {
@@ -100,7 +102,8 @@ public class SessionJobResource {
      */
     @GET
     @Path("ids")
-    @RolesAllowed({ Role.CLIENT, Role.SERVER, Role.SESSION_TOKEN })
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.JOB_HISTORY, Role.FILE_BROKER, Role.SESSION_WORKER,
+            Role.SESSION_TOKEN })
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
     public Response getIds(@Context SecurityContext sc) {
@@ -125,7 +128,9 @@ public class SessionJobResource {
      */
     @POST
     @Path("arrayGet")
-    @RolesAllowed({ Role.CLIENT, Role.SERVER, Role.SESSION_TOKEN }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.JOB_HISTORY, Role.FILE_BROKER, Role.SESSION_WORKER,
+            Role.SESSION_TOKEN })
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
@@ -149,7 +154,8 @@ public class SessionJobResource {
      * don't have to get response in 30 seconds.
      */
     @GET
-    @RolesAllowed({ Role.CLIENT, Role.SERVER, Role.SESSION_TOKEN })
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.JOB_HISTORY, Role.FILE_BROKER, Role.SESSION_WORKER,
+            Role.SESSION_TOKEN })
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
     public Response getAll(@Context SecurityContext sc) {
@@ -165,7 +171,8 @@ public class SessionJobResource {
 
     @POST
     @Path(RestUtils.PATH_ARRAY)
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
@@ -178,7 +185,8 @@ public class SessionJobResource {
     }
 
     @POST
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
@@ -346,7 +354,8 @@ public class SessionJobResource {
 
     @PUT
     @Path("{id}")
-    @RolesAllowed({ Role.CLIENT, Role.SERVER, Role.SESSION_TOKEN }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER, Role.SESSION_TOKEN })
     @Consumes(MediaType.APPLICATION_JSON)
     @Transaction
     public Response put(Job requestJob, @PathParam("id") UUID jobId, @Context SecurityContext sc) {
@@ -393,7 +402,8 @@ public class SessionJobResource {
 
     @DELETE
     @Path("{id}")
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // don't allow Role.UNAUTHENTICATED
+    // don't allow Role.UNAUTHENTICATED
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Transaction
     public Response delete(@PathParam("id") UUID jobId, @Context SecurityContext sc) {
 

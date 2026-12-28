@@ -69,7 +69,8 @@ public class RuleResource {
 
     @GET
     @Path("{id}")
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // no session or dataset tokens, see the class comment
+    // no session or dataset tokens, see the class comment
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.JOB_HISTORY, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
     public Response get(@PathParam("id") UUID authorizationId, @Context SecurityContext sc) throws IOException {
@@ -96,7 +97,8 @@ public class RuleResource {
     }
 
     @GET
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // no session or dataset tokens, see the class comment
+    // no session or dataset tokens, see the class comment
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.JOB_HISTORY, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
     public Response getBySession(@Context SecurityContext sc) {
@@ -106,7 +108,8 @@ public class RuleResource {
     }
 
     @POST
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // no session or dataset tokens, see the class comment
+    // no session or dataset tokens, see the class comment
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     @Transaction
@@ -156,7 +159,8 @@ public class RuleResource {
 
     @PUT
     @Path("{id}")
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // no session or dataset tokens, see the class comment
+    // no session or dataset tokens, see the class comment
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Consumes(MediaType.APPLICATION_JSON)
     @Transaction
     public Response put(Rule newRule, @PathParam("id") UUID ruleId, @Context UriInfo uriInfo,
@@ -194,7 +198,8 @@ public class RuleResource {
 
     @DELETE
     @Path("{id}")
-    @RolesAllowed({ Role.CLIENT, Role.SERVER }) // no session or dataset tokens, see the class comment
+    // no session or dataset tokens, see the class comment
+    @RolesAllowed({ Role.CLIENT, Role.SCHEDULER, Role.FILE_BROKER, Role.SESSION_WORKER })
     @Transaction
     public Response delete(@PathParam("id") UUID ruleId, @Context SecurityContext sc) {
 

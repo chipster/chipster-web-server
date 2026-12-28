@@ -48,6 +48,10 @@ public class EventTest {
     private static String token;
     private static String token2;
     private static String schedulerToken;
+    private static String webServerToken;
+    private static String jobHistoryToken;
+    private static String fileStorageToken;
+    private static String s3StorageToken;
     private static SessionDbClient user1Client;
 
     @BeforeAll
@@ -61,6 +65,14 @@ public class EventTest {
         token2 = new AuthenticationClient(serviceLocator, TestServerLauncher.UNIT_TEST_USER2, "client2Password",
                 Role.CLIENT).getToken().toString();
         schedulerToken = new AuthenticationClient(serviceLocator, Role.SCHEDULER, Role.SCHEDULER, Role.CLIENT)
+                .getToken().toString();
+        webServerToken = new AuthenticationClient(serviceLocator, Role.WEB_SERVER, Role.WEB_SERVER, Role.CLIENT)
+                .getToken().toString();
+        jobHistoryToken = new AuthenticationClient(serviceLocator, Role.JOB_HISTORY, Role.JOB_HISTORY, Role.CLIENT)
+                .getToken().toString();
+        fileStorageToken = new AuthenticationClient(serviceLocator, Role.FILE_STORAGE, Role.FILE_STORAGE,
+                Role.CLIENT).getToken().toString();
+        s3StorageToken = new AuthenticationClient(serviceLocator, Role.S3_STORAGE, Role.S3_STORAGE, Role.CLIENT)
                 .getToken().toString();
         user1Client = new SessionDbClient(launcher.getServiceLocator(), launcher.getUser1Token(), Role.CLIENT);
     }
@@ -90,6 +102,19 @@ public class EventTest {
         authUserEvents(true);
     }
 
+    @Test
+    public void serviceTopics() throws Exception {
+
+        // the subscribers of the jobs and files topics are allowed
+        for (String[] allowed : new String[][] {
+                { SessionDbTopicConfig.ALL_JOBS_TOPIC, schedulerToken },
+                { SessionDbTopicConfig.ALL_JOBS_TOPIC, jobHistoryToken },
+                { SessionDbTopicConfig.ALL_FILES_TOPIC, fileStorageToken },
+                { SessionDbTopicConfig.ALL_FILES_TOPIC, s3StorageToken } }) {
+            getTestClient(uri, allowed[0], new ArrayList<>(), new CountDownLatch(1), false, allowed[1]).shutdown();
+        }
+    }
+
     public void authSessionId(boolean retry) throws Exception {
 
         String sessionId = user1Client.createSession(RestUtils.getRandomSession()).toString();
@@ -100,6 +125,22 @@ public class EventTest {
         // jobs topic with client credentials
         try {
             getTestClient(uri, SessionDbTopicConfig.ALL_JOBS_TOPIC, messages, latch, retry, token);
+            assertEquals(true, false);
+        } catch (WebSocketClosedException e) {
+            assertEquals(CloseCodes.VIOLATED_POLICY, e.getCloseReason().getCloseCode());
+        }
+
+        // jobs topic with the token of a service that isn't a subscriber of it
+        try {
+            getTestClient(uri, SessionDbTopicConfig.ALL_JOBS_TOPIC, messages, latch, retry, webServerToken);
+            assertEquals(true, false);
+        } catch (WebSocketClosedException e) {
+            assertEquals(CloseCodes.VIOLATED_POLICY, e.getCloseReason().getCloseCode());
+        }
+
+        // files topic with the token of a service that isn't a subscriber of it
+        try {
+            getTestClient(uri, SessionDbTopicConfig.ALL_FILES_TOPIC, messages, latch, retry, schedulerToken);
             assertEquals(true, false);
         } catch (WebSocketClosedException e) {
             assertEquals(CloseCodes.VIOLATED_POLICY, e.getCloseReason().getCloseCode());
