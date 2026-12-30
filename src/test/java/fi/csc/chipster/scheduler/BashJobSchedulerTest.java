@@ -17,8 +17,6 @@ import fi.csc.chipster.sessiondb.SessionDbClient;
 @Tag("integration")
 public class BashJobSchedulerTest {
 
-    // this tool must have a "IMAGE" in SADL, otherwise were are testing only
-    // OfferJobScheduler
     @SuppressWarnings("unused")
     private static final String BASH_TOOL_ID = "test-data-in-out-image.py";
 

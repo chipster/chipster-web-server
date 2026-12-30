@@ -10,7 +10,6 @@ import org.apache.logging.log4j.Logger;
 import fi.csc.chipster.auth.AuthenticationService;
 import fi.csc.chipster.auth.model.Role;
 import fi.csc.chipster.backup.Backup;
-import fi.csc.chipster.comp.RestCompServer;
 import fi.csc.chipster.filebroker.FileBroker;
 import fi.csc.chipster.filestorage.FileStorage;
 import fi.csc.chipster.jobhistory.JobHistoryService;
@@ -46,8 +45,6 @@ public class ServerLauncher {
     private ToolboxService toolbox = null;
     private FileBroker fileBroker = null;
     private WebServer web = null;
-
-    private RestCompServer comp = null;
 
     private SessionDb sessionDbSlave = null;
 
@@ -128,12 +125,6 @@ public class ServerLauncher {
         }
         scheduler = new Scheduler(config);
         scheduler.startServer();
-
-        // if (verbose) {
-        // logger.info("starting comp");
-        // }
-        // comp = new RestCompServer(null, config);
-        // comp.startServer();
 
         if (verbose) {
             logger.info("starting web server");
@@ -259,7 +250,6 @@ public class ServerLauncher {
         components.put(Role.WEB_SERVER, web);
         components.put(Role.JOB_HISTORY, jobHistoryService);
         components.put(Role.TYPE_SERVICE, typeService);
-        components.put(Role.COMP, comp);
         components.put(Role.TOOLBOX, toolbox);
         components.put(Role.SESSION_WORKER, sessionWorker);
         components.put(Role.FILE_BROKER, fileBroker);
